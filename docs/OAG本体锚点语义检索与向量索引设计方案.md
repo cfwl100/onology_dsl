@@ -2693,6 +2693,64 @@ MinIO 的 `endpoint / accessKey / secretKey` 属于部署配置，不属于业�
 
 
 
+##### V2 文件级元数据请求示例
+
+同一个 notice 请求可携带多个对象属性文件；每个文件通过自己的 `scope/op` 描述归属和操作，CSV 只包含 `value`：
+
+```json
+{
+  "requestId": "oac-sgr-20261205-000002",
+  "dataType": "INSTANCE_VALUE",
+  "importMode": "FULL_REPLACE",
+  "files": [
+    {
+      "bucket": "oag-retrieval-import",
+      "objectKey": "onto-retrieval/tenant-a/ontology-a/INSTANCE_VALUE/device/brand/part-00000.csv",
+      "fileFormat": "CSV",
+      "encoding": "UTF-8",
+      "hasHeader": true,
+      "rowCount": 2,
+      "size": 64,
+      "sha256": "7c222fb2927d828af22f592134e8932480637c0d4d7b31a7d7e6c80b7f5506ab",
+      "scope": {
+        "objectTypeId": "o001",
+        "objectTypeName": "Device",
+        "propertyId": "p001",
+        "propertyName": "brand"
+      },
+      "op": "UPSERT"
+    },
+    {
+      "bucket": "oag-retrieval-import",
+      "objectKey": "onto-retrieval/tenant-a/ontology-a/INSTANCE_VALUE/device/model/part-00000.csv",
+      "fileFormat": "CSV",
+      "encoding": "UTF-8",
+      "hasHeader": true,
+      "rowCount": 2,
+      "size": 64,
+      "sha256": "8d333fb2927d828af22f592134e8932480637c0d4d7b31a7d7e6c80b7f5506ab",
+      "scope": {
+        "objectTypeId": "o001",
+        "objectTypeName": "Device",
+        "propertyId": "p002",
+        "propertyName": "model"
+      },
+      "op": "UPSERT"
+    }
+  ]
+}
+```
+
+对应两个 CSV 文件均使用同一 V2 Header：
+
+```csv
+value
+Huawei
+Apple
+```
+
+如果某个属性需要拆分多个 part 文件，各 part 的 `scope/op` 保持一致；如果是增量删除，则将该文件的 `op` 设置为 `DELETE`，CSV 仍只提供待删除的 `value`。
+
 ##### CLEAR 请求示例
 
 `CLEAR` 用于清理当前本体的全量 `INSTANCE_VALUE` 索引，不依赖 MinIO 文件，因此 `files` 可以省略：
