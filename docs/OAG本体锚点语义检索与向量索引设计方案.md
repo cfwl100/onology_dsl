@@ -1,8 +1,8 @@
 
 ---
 
-> 版本：V6.7  
-> 日期：2026-09-07  
+> 版本：V6.8  
+> 日期：2026-12-05  
 > 文档定位：OAG 本体语义索引管理、混合语义检索、本体对象投影与子图构建的正式设计规范。  
 > 设计范围：覆盖索引模型与构建、OAC/MinIO 数据接入、Entity Extraction / Entity Linking、Lexical + Dense 混合召回、Weighted RRF、LLM 精排、PathProbePlan、nGQL/图算法执行以及最终结果返回。
 
@@ -2467,41 +2467,67 @@ POST
 
 **MinioCsvFile 参数列表**
 
-| 参数名称         | 类型             | 是否必选 | 默认值     | OpenAPI 约束                       | 说明                                      |
-| :----------- | :------------- | :--- | :------ | :------------------------------- | :-------------------------------------- |
-| `bucket`     | String         | 是    | -       | `minLength: 3`，`maxLength: 63`   | 双方部署时约定并加入 OAG allowlist 的 MinIO Bucket |
-| `objectKey`  | String         | 是    | -       | `minLength: 1`，`maxLength: 1024` | CSV 对象 Key；任务完成前不得覆盖同一 Key              |
-| `fileFormat` | String         | 否    | `CSV`   | `enum: [CSV]`                    | 当前只支持 CSV                               |
-| `encoding`   | String         | 否    | `UTF-8` | `enum: [UTF-8]`                  | 当前只支持 UTF-8                             |
-| `hasHeader`  | Boolean        | 否    | `true`  | 当前必须为 `true`                     | CSV 第一行为 Header                         |
-| `rowCount`   | Integer(int64) | 否    | -       | `minimum: 0`                     | DataSync 侧统计的预期记录数；OAG 用于校验/观测          |
-| `size`       | Integer(int64) | 否    | -       | `minimum: 0`                     | 预期文件字节数；OAG 可通过 `headObject` 二次校验       |
-| `sha256`     | String         | 是    | -       | `pattern: ^[A-Fa-f0-9]{64}$`     | 文件 SHA-256；用于不可变校验和 Chunk 稳定标识          |
+| 参数名称 | 类型 | 是否必选 | 默认值 | OpenAPI 约束 | 说明 |
+|---|---|---|---|---|---|
+| `bucket` | String | 是 | - | `minLength: 3`，`maxLength: 63` | 双方部署时约定并加入 OAG allowlist 的 MinIO Bucket |
+| `objectKey` | String | 是 | - | `minLength: 1`，`maxLength: 1024` | CSV 对象 Key；任务完成前不得覆盖同一 Key |
+| `fileFormat` | String | 否 | `CSV` | `enum: [CSV]` | 当前只支持 CSV |
+| `encoding` | String | 否 | `UTF-8` | `enum: [UTF-8]` | 当前只支持 UTF-8 |
+| `hasHeader` | Boolean | 否 | `true` | 当前必须为 `true` | CSV 第一行为 Header |
+| `rowCount` | Integer(int64) | 否 | - | `minimum: 0` | 预期数据行数，不含 Header；OAG 用于校验/观测 |
+| `size` | Integer(int64) | 否 | - | `minimum: 0` | 预期文件字节数；OAG 可通过 `headObject` 二次校验 |
+| `sha256` | String | 是 | - | `pattern: ^[A-Fa-f0-9]{64}$` | CSV 原始字节流 SHA-256，只校验文件内容 |
+| `scope` | Object | 条件必选 | - | 四个子字段全部必填 | V2 文件级对象属性归属；仅用于 `dataType=INSTANCE_VALUE` |
+| `op` | String | 条件必选 | - | `enum: [UPSERT, DELETE]` | V2 文件级操作，作用于该文件全部数据行 |
 
-##### notice 对应 CSV 文件结构
+V2 的 `scope` 结构：
 
-`index-data/notice` 虽然只在 JSON Body 中注册 MinIO 文件元信息，但 `dataType` 同时决定 `files[]` 中每一个 CSV 的**唯一合法逻辑 Schema**。调用方不需要再通过其他接口协商 CSV 结构；OAG 必须按 `dataType` 对 Header 和逐行字段进行校验。
+| 子字段 | 类型 | 是否必选 | 说明 |
+|---|---|---|---|
+| `scope.objectTypeId` | String | 是 | ObjectType.id，确定性归属 ID |
+| `scope.objectTypeName` | String | 是 | 当前 ontology generation 下的 ObjectType.name 快照 |
+| `scope.propertyId` | String | 是 | Property.id，确定性归属 ID |
+| `scope.propertyName` | String | 是 | 当前 ontology generation 下的 Property.name 快照 |
 
-同一个 notice 请求内所有 `files[]` 必须满足：
+兼容约束：
 
-```text
-同一个 dataType
-→ 同一个规范 Header
-→ 同一套字段顺序和字段语义
-→ 不允许 METADATA_ENUM / INSTANCE_VALUE 混装
-```
+- `scope` 和 `op` 对接口 DTO 均为可选字段，以兼容已有调用方。
+- 两者均未提供时，按 V1 逐行 CSV 解析。
+- `scope` 四个字段完整且 `op` 合法时，按 V2 文件级元数据解析。
+- 只提供其中一部分、字段为空或 `scope` 与 `op` 不成对时，任务失败；禁止自动回退到另一种格式。
+##### notice 对应 CSV 文件结构与双模式兼容规则
+
+`index-data/notice` 继续使用现有 `IndexFileImportRequest` 和 `files[]`，不新增接口、不改变既有必填字段。文件级 `scope/op` 是 `MinioCsvFile` 的可选扩展字段，用于降低实例值 CSV 的重复元数据。
+
+`dataType` 仍决定数据类别；对于 `INSTANCE_VALUE`，OAG 根据每个文件的 `scope/op` 是否完整，选择 V1 或 V2 解析模式：
+
+| 解析模式 | `files[].scope` | `files[].op` | CSV Header | 解析方式 |
+|---|---|---|---|---|
+| V1：逐行元数据（兼容模式） | 不提供 | 不提供 | `property_id,property_name,object_type_id,object_type_name,value,synonyms,op` | 每行解析归属字段、value、synonyms、op |
+| V2：文件级元数据（新增模式） | 四个字段全部提供 | 提供合法值 | `value` | 文件级读取 scope/op，每行只解析 value |
+
+V2 仅用于 `dataType=INSTANCE_VALUE`。`METADATA_ENUM` 保持原有逐行 CSV 协议，因为其每行还承载 display、description、synonyms、defaultDataValue 等枚举值语义；`METADATA_ENUM` 不接受文件级 `scope/op`。
+
+同一个 notice 请求内必须满足：
+
+1. 所有 `files[]` 的 `dataType` 相同，且仍只允许一个 MinIO Bucket；
+2. `METADATA_ENUM` 的所有文件使用原有 V1 Header；
+3. `INSTANCE_VALUE` 的每个文件独立选择 V1 或 V2；迁移期允许同一个请求中同时存在 V1 和 V2 文件；
+4. 每个文件必须严格匹配自身解析模式对应的 Header，不允许按列名猜测、自动补列或忽略不匹配字段；
+5. 单个 V2 文件只允许承载一个 `(objectTypeId, propertyId)`，大文件可按相同 scope/op 拆成多个分片文件；
+6. `scope` 或 `op` 部分提供时直接报错，不得按 V1 解析。
 
 `CLEAR` 不读取 CSV，因此不存在 CSV Schema：
 
 | `dataType` | `importMode` | CSV 文件要求 | 规范 Header |
 |---|---|---|---|
-| `METADATA_ENUM` | `FULL_REPLACE / INCREMENTAL` | `files` 必选 | `property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op` |
-| `INSTANCE_VALUE` | `FULL_REPLACE / INCREMENTAL` | `files` 必选 | `property_id,property_name,object_type_id,object_type_name,value,synonyms,op` |
+| `METADATA_ENUM` | `FULL_REPLACE / INCREMENTAL` | `files` 必选，V1 | `property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op` |
+| `INSTANCE_VALUE` | `FULL_REPLACE / INCREMENTAL` | `files` 必选，V1 或 V2 | V1：`property_id,property_name,object_type_id,object_type_name,value,synonyms,op`；V2：`value` |
 | `INSTANCE_VALUE` | `CLEAR` | `files` 可省略且不读取 | 无 |
 
-> Header 是接口契约的一部分。第一版要求字段名和顺序与规范 Header 一致，禁止同一批文件出现列缺失、列重排或额外未知列。后续如需 Schema 演进，应显式增加协议版本，而不是静默放宽 Header。
+> Header 是接口契约的一部分。V1/V2 各自有唯一规范 Header；V2 的 Header 仅为 `value`。不允许列缺失、列重排或额外未知列。V1/V2 的选择由文件级元数据决定，而不是由 OAG 猜测 CSV 内容决定。
 
-**METADATA_ENUM CSV 字段：**
+**METADATA_ENUM CSV 字段（保持 V1 不变）：**
 
 | CSV 字段 | UPSERT | DELETE | 说明 |
 |---|---:|---:|---|
@@ -2509,39 +2535,39 @@ POST
 | `property_name` | 必选 | 必选 | Property 的规范 `name`；由生产者提供，必须与 `property_id` 在当前 ontology generation 中一致 |
 | `object_type_id` | 必选 | 必选 | Property 所属 ObjectType.id；作为稳定归属键的一部分 |
 | `object_type_name` | 必选 | 必选 | ObjectType 的规范 `name`；由生产者提供，必须与 `object_type_id` 在当前 ontology generation 中一致 |
-| `value` | 必选 | 必选 | 真实标准枚举值。值记录按 §2.4.6 定位，与两个归属 ID 一起确定本行操作的绑定 |
-| `display_zh` | 可选 | 忽略 | 中文显示名 |
-| `display_en` | 可选 | 忽略 | 英文显示名 |
-| `display_lang_1` | 可选 | 忽略 | 第 1 个额外语言显示名 |
-| `display_lang_2` | 可选 | 忽略 | 第 2 个额外语言显示名 |
-| `description_zh` | 可选 | 忽略 | 中文描述 |
-| `description_en` | 可选 | 忽略 | 英文描述 |
-| `description_lang_1` | 可选 | 忽略 | 第 1 个额外语言描述 |
-| `description_lang_2` | 可选 | 忽略 | 第 2 个额外语言描述 |
+| `value` | 必选 | 必选 | 真实标准枚举值；与两个归属 ID 一起确定本行操作的绑定 |
+| `display_zh` / `display_en` / `display_lang_1` / `display_lang_2` | 可选 | 忽略 | 多语言显示名 |
+| `description_zh` / `description_en` / `description_lang_1` / `description_lang_2` | 可选 | 忽略 | 多语言描述 |
 | `synonyms` | 可选 | 忽略 | LF 语义的平铺同义词；CSV 中使用 `\n` 转义分隔 |
-| `defaultDataValue` | 可选 | 忽略 | 数据库实际过滤值，例如显示值“华为”对应 `0` |
-| `op` | 必选 | 必选 | `UPSERT / DELETE`；`FULL_REPLACE` 中只允许 `UPSERT` |
+| `defaultDataValue` | 可选 | 忽略 | 数据库实际过滤值；与 `value` 绑定并保存在 Enum 父记录 |
+| `op` | 必选 | 必选 | 行级 `UPSERT / DELETE`；`FULL_REPLACE` 中只允许 `UPSERT` |
 
-METADATA_ENUM 示例：
+METADATA_ENUM 示例（保持不变）：
 
 ```csv
 property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op
 prop:ont:vehicle:sp:bodyColor,bodyColor,obj:ont:vehicle:Vehicle,Vehicle,red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\n赤色\nRed\nRojo",R,UPSERT
 ```
 
-**INSTANCE_VALUE CSV 字段：**
+**INSTANCE_VALUE V1：逐行元数据（已有格式，完全兼容）**
+
+Header：
+
+```csv
+property_id,property_name,object_type_id,object_type_name,value,synonyms,op
+```
 
 | CSV 字段 | UPSERT | DELETE | 说明 |
 |---|---:|---:|---|
 | `property_id` | 必选 | 必选 | 所属 Property.id；作为稳定归属键的一部分 |
-| `property_name` | 必选 | 必选 | Property 的规范 `name`；由生产者提供，必须与 `property_id` 在当前 ontology generation 中一致 |
+| `property_name` | 必选 | 必选 | Property 的规范 `name`；生产者提供，OAG 校验 ID/Name 一致性 |
 | `object_type_id` | 必选 | 必选 | 所属 ObjectType.id；作为稳定归属键的一部分 |
-| `object_type_name` | 必选 | 必选 | ObjectType 的规范 `name`；由生产者提供，必须与 `object_type_id` 在当前 ontology generation 中一致 |
-| `value` | 必选 | 必选 | 去重后的真实 Instance Value；与归属 ID 一起确定业务键 |
-| `synonyms` | 可选 | 忽略 | 实例值同义词；CSV 中使用 `\n` 转义分隔 |
-| `op` | 必选 | 必选 | `UPSERT / DELETE`；`FULL_REPLACE` 中只允许 `UPSERT` |
+| `object_type_name` | 必选 | 必选 | ObjectType 的规范 `name`；生产者提供，OAG 校验 ID/Name 一致性 |
+| `value` | 必选 | 必选 | 去重后的真实 Instance Value |
+| `synonyms` | 可选 | 忽略 | 实例值同义词；CSV 中使用 `\n` 转义表达 LF 分隔 |
+| `op` | 必选 | 必选 | 行级 `UPSERT / DELETE`；`FULL_REPLACE` 中只允许 `UPSERT` |
 
-INSTANCE_VALUE 示例：
+V1 示例：
 
 ```csv
 property_id,property_name,object_type_id,object_type_name,value,synonyms,op
@@ -2549,36 +2575,61 @@ prop:subscriber:subLevel,subLevel,obj:subscriber:Subscriber,Subscriber,VIP,"重�
 prop:subscriber:subLevel,subLevel,obj:subscriber:Subscriber,Subscriber,GOLD,"黄金客户\nGold Customer",UPSERT
 ```
 
-CSV 与物理索引字段边界：
+**INSTANCE_VALUE V2：文件级元数据（新增格式）**
 
-```text
-CSV 输入
-  property_id
-  property_name
-  object_type_id
-  object_type_name
-  value
-  ...业务语义字段
-        ↓
-OntologyMappingValidator
-        ↓
-校验 property_id ↔ property_name
-校验 object_type_id ↔ object_type_name
-        ↓
-SearchRecord Normalizer
-        ↓
-GaussVector + OpenSearch
+Header：
+
+```csv
+value
 ```
 
-因此 `property_name / object_type_name` **属于 notice CSV Header，并且是必选字段**。OAC/DataSync/业务生产者必须提供当前本体版本下的规范 `Property.name / ObjectType.name`，不能传 display、别名或任意业务展示文本。OAG 不负责为 notice CSV 静默补齐名称，只负责基于当前 ontology generation 校验 ID/Name 一致性；校验失败时任务进入失败，调用方修正 CSV 后重新提交。
+文件描述：
 
-记录级操作规则：
+```json
+{
+  "scope": {
+    "objectTypeId": "obj:subscriber:Subscriber",
+    "objectTypeName": "Subscriber",
+    "propertyId": "prop:subscriber:subLevel",
+    "propertyName": "subLevel"
+  },
+  "op": "UPSERT"
+}
+```
 
-1. `FULL_REPLACE` 构建新的 Staging Generation，CSV 行只允许 `op=UPSERT`；删除语义由全量替换后的 Generation 切换自然完成，不在全量文件中混入 `DELETE`；
-2. `INCREMENTAL` 允许 `UPSERT / DELETE`；`DELETE` 用 `object_type_id + property_id + normalized(value)` 定位 Enum 绑定或 Instance 记录，CSV 仍必须提供 `property_name / object_type_name`，用于提交时的 ID/Name 一致性校验；其他业务语义字段可以为空并被忽略；
-3. `rowCount` 表示**不含 Header 的数据行数**，包含 UPSERT 和 DELETE 行；如果 notice 提供 `rowCount`，后台解析完成后必须与实际数据行数一致；
-4. `files[]` 中任一文件 Header 与 `dataType` 不匹配时，整个 Task 进入失败，不允许按“尽量解析”方式猜测列含义；
-5. CSV 中必须包含 `property_name / object_type_name`，但不包含 `vector / type`；OAG 使用生产者提供并校验通过的名称写入物理索引，`vector / type` 仍由 OAG 根据索引类型在内部生成。
+CSV 内容：
+
+```csv
+value
+VIP
+GOLD
+```
+
+V2 解析时，OAG 在打开文件后先校验 scope/op，再流式读取 CSV 的 `value` 列；每条记录继承同一 scope/op。V2 不提供逐值 `synonyms`，其值默认为空；需要逐值 synonyms 的生产者使用 V1。对于一个对象属性拆分的多个 part 文件，每个文件重复携带相同 scope/op。
+
+两种模式统一归一为：
+
+```text
+V1:
+CSV row → property_id/property_name/object_type_id/object_type_name/value/synonyms/op
+         → row-level OntologyMappingValidator
+
+V2:
+files[].scope + files[].op → file-level OntologyMappingValidator
+CSV row → value
+        → inject scope/op into SearchRecord
+
+统一:
+SearchRecord Normalizer
+→ Deduplicator
+→ Embedding
+→ GaussVector + OpenSearch
+```
+
+对 INSTANCE_VALUE，OAG 按 `object_type_id + property_id + normalized(value)` 保证 GaussVector 和 OpenSearch 中不存在重复业务记录。正式双写前必须校验 ID/Name 和 Property 所属关系。V2 的 `scope.objectTypeId/propertyId` 注入最终记录，`scope.objectTypeName/propertyName` 作为已校验名称快照；文件级 `op` 注入每条记录的操作类型。
+
+操作约束：`FULL_REPLACE` 只允许 V1 行级或 V2 文件级 `UPSERT`；`INCREMENTAL` 允许 V1 行级混合 `UPSERT/DELETE`，或 V2 每文件一个 `UPSERT/DELETE`。同一 Task 内同一业务键出现冲突操作时拒绝该 Task，不依赖并行文件执行顺序。
+
 
 `sha256` 定义为**MinIO 对象原始字节流**的 SHA-256（FIPS 180-4），按文件从第 0 字节顺序读取，不做换行符转换、字符集转码、CSV 解析或压缩内容重写；输出 64 位小写十六进制字符串。生产者上传完成后计算并发送，OAG 下载时再次流式计算并与 notice 值比较，校验失败立即终止任务，禁止对内容已变化的 objectKey 继续恢复。
 
@@ -2607,7 +2658,7 @@ public static String sha256(InputStream in) throws Exception {
 
 MinIO 的 `endpoint / accessKey / secretKey` 属于部署配置，不属于业务 API 参数，禁止通过 `index-data/notice` Body 传输。
 
-##### 请求示例
+##### V1 兼容请求示例（不携带 files[].scope/op）
 
 ```json
 {
@@ -2714,7 +2765,7 @@ CLEAR：dataType 必须为 INSTANCE_VALUE，files 可省略
 T_OAG_INDEX_TASK 持久化成功
 ```
 
-MinIO 对象存在性、size/checksum、`dataType ↔ CSV Header`、逐行字段/`op` Schema、`rowCount`、Ontology Mapping 等校验可以在后台任务阶段执行；如果后台校验失败，任务进入 `STATUS=2` 并通过任务查询/错误查询接口返回详细错误。推荐稳定错误码至少区分 `CSV_HEADER_MISMATCH / CSV_ROW_SCHEMA_ERROR / CSV_OWNER_NAME_MISSING / OWNER_ID_NAME_MISMATCH / CSV_OPERATION_INVALID / CSV_ROW_COUNT_MISMATCH / ONTOLOGY_MAPPING_ERROR`。实现如果选择在 `202` 前执行 `headObject`，则对象不存在可以同步返回 `404 MINIO_OBJECT_NOT_FOUND`，但不得因此把百万级 CSV 内容同步加载到 API 线程。
+MinIO 对象存在性、size/checksum、每文件解析模式与 CSV Header、V1 逐行字段/`op` Schema、V2 文件级 scope/op 完整性与 Ontology Mapping、`rowCount` 等校验可以在后台任务阶段执行；如果后台校验失败，任务进入 `STATUS=2` 并通过任务查询/错误查询接口返回详细错误。推荐稳定错误码至少区分 `CSV_HEADER_MISMATCH / CSV_ROW_SCHEMA_ERROR / CSV_FILE_METADATA_INCOMPLETE / CSV_FILE_SCOPE_MISMATCH / CSV_FILE_OPERATION_INVALID / CSV_OPERATION_CONFLICT / CSV_ROW_COUNT_MISMATCH / ONTOLOGY_MAPPING_ERROR`。实现如果选择在 `202` 前执行 `headObject`，则对象不存在可以同步返回 `404 MINIO_OBJECT_NOT_FOUND`，但不得因此把百万级 CSV 内容同步加载到 API 线程。
 
 ---
 
@@ -3241,10 +3292,10 @@ components:
       type: object
       required: [bucket, objectKey, sha256]
       description: >-
-        MinIO 中的不可变 UTF-8 CSV 文件。CSV 逻辑 Schema 不由本对象单独声明，
-        而由父级 IndexFileImportRequest.dataType 唯一确定；同一请求内所有 files
-        必须使用对应 dataType 的规范 Header。METADATA_ENUM/INSTANCE_VALUE 的每一行
-        都必须携带 property_id/property_name/object_type_id/object_type_name，OAG 校验 ID/Name 一致性。
+        MinIO 中的不可变 UTF-8 CSV 文件。METADATA_ENUM 始终使用原有逐行 V1 Schema；
+        INSTANCE_VALUE 支持 V1 逐行 Schema 和 V2 文件级 scope/op Schema。
+        scope 与 op 对旧调用方保持可选；二者均缺省时按 V1 解析，完整提供时按 V2 解析；
+        部分提供属于非法请求。V2 的 CSV Header 仅为 value。
       properties:
         bucket: { type: string, minLength: 3, maxLength: 63 }
         objectKey: { type: string, minLength: 1, maxLength: 1024 }
@@ -3256,12 +3307,34 @@ components:
         sha256:
           type: string
           pattern: '^[A-Fa-f0-9]{64}$'
+        scope:
+          type: object
+          description: >-
+            V2 INSTANCE_VALUE 文件级归属信息。四个字段必须同时提供且非空；
+            METADATA_ENUM 不允许使用该字段。
+          required: [objectTypeId, objectTypeName, propertyId, propertyName]
+          properties:
+            objectTypeId: { type: string, minLength: 1, maxLength: 256 }
+            objectTypeName: { type: string, minLength: 1, maxLength: 256 }
+            propertyId: { type: string, minLength: 1, maxLength: 256 }
+            propertyName: { type: string, minLength: 1, maxLength: 256 }
+          additionalProperties: false
+        op:
+          type: string
+          enum: [UPSERT, DELETE]
+          description: >-
+            V2 INSTANCE_VALUE 文件级操作，作用于文件内所有数据行；
+            FULL_REPLACE 仅允许 UPSERT，INCREMENTAL 允许 UPSERT/DELETE。
+            V1 操作仍由 CSV 行内 op 提供，因此该字段缺省。
       additionalProperties: false
 
     IndexFileImportRequest:
       type: object
       required: [requestId, dataType, importMode]
-      description: FULL_REPLACE/INCREMENTAL 时 files 必选；CLEAR 时仅允许 dataType=INSTANCE_VALUE，files 选填
+      description: >-
+        FULL_REPLACE/INCREMENTAL 时 files 必选；CLEAR 时仅允许 dataType=INSTANCE_VALUE，files 选填。
+        同一请求内 dataType 必须一致；INSTANCE_VALUE 的每个文件可独立使用 V1 或 V2；
+        METADATA_ENUM 始终使用 V1。
       properties:
         requestId: { type: string, minLength: 1, maxLength: 256 }
         triggerTaskId: { type: string, maxLength: 256 }
@@ -3275,9 +3348,9 @@ components:
           minItems: 1
           description: >-
             FULL_REPLACE/INCREMENTAL 时必选；CLEAR 时选填。
-            dataType=METADATA_ENUM 时每个文件必须使用 METADATA_ENUM 规范 Header；
-            dataType=INSTANCE_VALUE 时必须使用 INSTANCE_VALUE 规范 Header；禁止混装。
-            两类 CSV 均要求生产者提供 property_name/object_type_name。
+            METADATA_ENUM 文件使用原有规范 Header；
+            INSTANCE_VALUE 文件根据 scope/op 是否完整选择 V1 或 V2 Header。
+            V1 文件不提供 scope/op；V2 文件必须完整提供 scope 四字段和 op。
           items: { $ref: '#/components/schemas/MinioCsvFile' }
       additionalProperties: false
 
@@ -3523,11 +3596,11 @@ LF 作为推荐换行符
 
 CSV 不包含 `vector`，因为向量必须由 OAG 使用当前配置的 Embedding 模型统一生成；CSV 也不要求携带物理 `type`，因为 `index-data/notice.dataType` 已唯一确定目标类型。
 
-`property_name / object_type_name` 是 OAG 物理索引中的归属名称快照，同时也是 notice CSV 的正式必选字段。OAC/DataSync/业务生产者必须与 `property_id / object_type_id` 一起提供当前 ontology generation 下的规范 `Property.name / ObjectType.name`。OAG 读取 CSV 后通过 OntologyMappingValidator 校验两组 ID/Name，一致后组装统一 SearchRecord 并写入 GaussVector + OpenSearch；名称缺失或 ID/Name 不一致时任务失败，不做静默补齐。
+`property_name / object_type_name` 是 OAG 物理索引中的归属名称快照。V1 调用方在 CSV 每行提供四个归属字段，OAG 逐行校验；V2 调用方在 `files[].scope` 中提供四个归属字段，OAG 每个文件校验一次。两种模式最终均将 ID 和名称快照写入索引记录，ID 是确定性归属事实，名称不能替代 ID 做归属判断。
 
-文本中出现逗号、双引号或换行时按标准 CSV quoting 规则转义；双引号使用 `""` 表示。`synonyms` 不再保存 JSON Object。逻辑上仍以 LF 分隔；为保证“一条业务记录对应一条 CSV 物理行”，CSV 中推荐写入两个字符 `\n` 作为转义分隔，OAG 读取字段后一次性转换为 LF，再执行 trim/去空/去重。
+文本中出现逗号、双引号或换行时按标准 CSV quoting 规则转义；V1 的 `synonyms` 不保存 JSON Object，逻辑上仍以 LF 分隔；为保证“一条业务记录对应一条 CSV 物理行”，CSV 中推荐写入两个字符 `\n` 作为转义分隔，OAG 读取字段后一次性转换为 LF，再执行 trim/去空/去重。
 
-#### METADATA_ENUM CSV
+#### METADATA_ENUM CSV（V1，保持不变）
 
 Header：
 
@@ -3535,35 +3608,24 @@ Header：
 property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op
 ```
 
-| CSV 字段               | 目标字段                 | 说明                             |
-| -------------------- | -------------------- | ------------------------------ |
-| `property_id`        | `property_bindings[].property_id` | 引用 Enum 的 Property.id          |
-| `property_name`      | `property_bindings[].property_name` | Property 的规范 `name`；生产者必选提供，OAG 校验 ID/Name 一致性 |
-| `object_type_id`     | `property_bindings[].object_type_id` | Property 所属 ObjectType.id      |
-| `object_type_name`   | `property_bindings[].object_type_name` | ObjectType 的规范 `name`；生产者必选提供，OAG 校验 ID/Name 一致性 |
-| `value`              | `value`              | 真实枚举值                          |
-| `display_zh`         | `display_zh`         | 中文 display                     |
-| `display_en`         | `display_en`         | 英文 display                     |
-| `display_lang_1`     | `display_lang_1`     | 额外语言 1                         |
-| `display_lang_2`     | `display_lang_2`     | 额外语言 2                         |
-| `description_zh`     | `description_zh`     | 中文描述                           |
-| `description_en`     | `description_en`     | 英文描述                           |
-| `description_lang_1` | `description_lang_1` | 额外语言 1 描述                      |
-| `description_lang_2` | `description_lang_2` | 额外语言 2 描述                      |
-| `synonyms`           | `synonyms`           | 换行分隔的平铺同义词字符串；CSV 使用 `\n` 转义分隔 |
-| `defaultDataValue`   | `defaultDataValue`（父记录字段） | 与 `value` 一一绑定的枚举值数据库原始值；同一规范值的所有引用共享该值 |
-| `op`                 | 导入操作                 | `UPSERT` / `DELETE`            |
+| CSV 字段 | 目标字段 | 说明 |
+|---|---|---|
+| `property_id` | `property_bindings[].property_id` | 引用 Enum 的 Property.id |
+| `property_name` | `property_bindings[].property_name` | Property 的规范 `name`；生产者必选提供，OAG 校验 ID/Name 一致性 |
+| `object_type_id` | `property_bindings[].object_type_id` | Property 所属 ObjectType.id |
+| `object_type_name` | `property_bindings[].object_type_name` | ObjectType 的规范 `name`；生产者必选提供，OAG 校验 ID/Name 一致性 |
+| `value` | `value` | 真实枚举值 |
+| `display_zh` / `display_en` / `display_lang_1` / `display_lang_2` | 对应 display 字段 | 多语言显示名 |
+| `description_zh` / `description_en` / `description_lang_1` / `description_lang_2` | 对应 description 字段 | 多语言描述 |
+| `synonyms` | `synonyms` | 换行分隔的平铺同义词字符串；CSV 使用 `\n` 转义分隔 |
+| `defaultDataValue` | `defaultDataValue`（父记录字段） | 与 `value` 一一绑定的枚举值数据库原始值 |
+| `op` | 导入操作 | 行级 `UPSERT / DELETE` |
 
-相同规范枚举值的 CSV 行按 §2.4.6 归并。CSV 中每行仍携带来源行的 `defaultDataValue`，但 OAG 必须校验同一规范 `value` 的所有来源行编码一致，随后只将该值写入父记录一次；编码不一致时任务失败。表中的显示名、描述和同义词先随输入绑定校验，再归入值级公共文本或该绑定的差异字段。
-
-示例：
-
-```csv
-property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op
-prop:ont:vehicle:sp:bodyColor,bodyColor,obj:ont:vehicle:Vehicle,Vehicle,red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\n赤色\nRed\nRojo",R,UPSERT
-```
+相同规范枚举值的 CSV 行按 §2.4.6 归并。CSV 中每行仍携带来源行的 `defaultDataValue`，但 OAG 必须校验同一规范 `value` 的所有来源行编码一致，随后只将该值写入父记录一次；编码不一致时任务失败。METADATA_ENUM 不使用 V2 文件级 scope/op。
 
 #### INSTANCE_VALUE CSV
+
+**V1：逐行元数据（兼容原协议）**
 
 Header：
 
@@ -3571,15 +3633,17 @@ Header：
 property_id,property_name,object_type_id,object_type_name,value,synonyms,op
 ```
 
-| CSV 字段           | 目标字段                 | 说明                  |
-| ---------------- | -------------------- | ------------------- |
-| `property_id`    | `property_id`        | 所属 Property.id      |
-| `property_name`  | `property_name`      | Property 的规范 `name`；生产者必选提供，OAG 校验 ID/Name 一致性 |
-| `object_type_id` | `object_type_id`     | 所属 ObjectType.id    |
-| `object_type_name` | `object_type_name` | ObjectType 的规范 `name`；生产者必选提供，OAG 校验 ID/Name 一致性 |
-| `value`          | `value`              | 真实 Instance Value   |
-| `synonyms`       | `synonyms`           | 实例值同义词；CSV 中使用 `\n` 转义表达 LF 分隔 |
-| `op`             | 导入操作                 | `UPSERT` / `DELETE` |
+| CSV 字段 | 目标字段 | 说明 |
+|---|---|---|
+| `property_id` | `property_id` | 所属 Property.id |
+| `property_name` | `property_name` | Property 的规范 `name`；生产者提供，OAG 校验 ID/Name 一致性 |
+| `object_type_id` | `object_type_id` | 所属 ObjectType.id |
+| `object_type_name` | `object_type_name` | ObjectType 的规范 `name`；生产者提供，OAG 校验 ID/Name 一致性 |
+| `value` | `value` | 真实 Instance Value |
+| `synonyms` | `synonyms` | 实例值同义词；CSV 中使用 `\n` 转义表达 LF 分隔 |
+| `op` | 导入操作 | 行级 `UPSERT / DELETE` |
+
+V1 示例：
 
 ```csv
 property_id,property_name,object_type_id,object_type_name,value,synonyms,op
@@ -3587,20 +3651,62 @@ prop:subscriber:subLevel,subLevel,obj:subscriber:Subscriber,Subscriber,VIP,"重�
 prop:subscriber:subLevel,subLevel,obj:subscriber:Subscriber,Subscriber,GOLD,"黄金客户\nGold Customer",UPSERT
 ```
 
-对 INSTANCE_VALUE，OAG 按 `object_type_id + property_id + normalized(value)` 保证 GaussVector 和 OpenSearch 中不存在重复业务记录。正式双写前还必须执行：
+**V2：文件级元数据（新增协议）**
 
-```text
-CSV property_id / property_name / object_type_id / object_type_name
-  → OntologyMappingValidator
-  → 校验 Property ID/Name + ObjectType ID/Name
-  → SearchRecord Normalizer
-  → GaussVector + OpenSearch
+Header：
+
+```csv
+value
 ```
 
-其中 ID 是确定性归属事实，名称由 OAC/DataSync/业务生产者随 notice CSV 提供；OAG 负责权威一致性校验而不是静默补齐。名称缺失或 ID/Name 不一致属于 Ontology Mapping / CSV 数据质量错误。
+文件描述：
+
+```json
+{
+  "scope": {
+    "objectTypeId": "obj:subscriber:Subscriber",
+    "objectTypeName": "Subscriber",
+    "propertyId": "prop:subscriber:subLevel",
+    "propertyName": "subLevel"
+  },
+  "op": "UPSERT"
+}
+```
+
+CSV 内容：
+
+```csv
+value
+VIP
+GOLD
+```
+
+V2 解析时，OAG 在打开文件后先校验 scope/op，再流式读取 CSV 的 `value` 列；每条记录继承同一 scope/op。V2 不提供逐值 `synonyms`，其值默认为空；需要逐值 synonyms 的生产者使用 V1。对于一个对象属性拆分的多个 part 文件，每个文件重复携带相同 scope/op。
+
+两种模式统一归一为：
+
+```text
+V1:
+CSV row → property_id/property_name/object_type_id/object_type_name/value/synonyms/op
+         → row-level OntologyMappingValidator
+
+V2:
+files[].scope + files[].op → file-level OntologyMappingValidator
+CSV row → value
+        → inject scope/op into SearchRecord
+
+统一:
+SearchRecord Normalizer
+→ Deduplicator
+→ Embedding
+→ GaussVector + OpenSearch
+```
+
+对 INSTANCE_VALUE，OAG 按 `object_type_id + property_id + normalized(value)` 保证 GaussVector 和 OpenSearch 中不存在重复业务记录。正式双写前必须校验 ID/Name 和 Property 所属关系。V2 的 `scope.objectTypeId/propertyId` 注入最终记录，`scope.objectTypeName/propertyName` 作为已校验名称快照；文件级 `op` 注入每条记录的操作类型。
+
+操作约束：`FULL_REPLACE` 只允许 V1 行级或 V2 文件级 `UPSERT`；`INCREMENTAL` 允许 V1 行级混合 `UPSERT/DELETE`，或 V2 每文件一个 `UPSERT/DELETE`。同一 Task 内同一业务键出现冲突操作时拒绝该 Task，不依赖并行文件执行顺序。
 
 ---
-
 
 ### 3.4.2 MinIO Bucket、Object Key 与 S3 访问
 
@@ -3632,18 +3738,21 @@ S3Configuration.builder()
 
 文件上传成功并提交 `index-data/notice` 后，同一个 `objectKey` 在任务结束前不得覆盖。OAG 至少校验 Bucket 允许列表、Object 是否存在、size、sha256、CSV Header、dataType 对应 Schema 和可选 rowCount。百万/千万级数据必须流式读取，不允许一次性加载完整 CSV 到 JVM Heap。
 
-同一个 `index-data/notice` Task 内的所有 `files[]` 必须使用同一个 Bucket；`FILE_LIST` 只保存 objectKey 列表，Bucket 统一保存在任务级 `BUCKET_NAME`。如果调用方需要跨 Bucket 导入，应拆成多个 Task，避免任务持久化和重试语义出现歧义。
+同一个 `index-data/notice` Task 内的所有 `files[]` 必须使用同一个 Bucket；`FILE_LIST` 继续只保存 objectKey 列表，Bucket 统一保存在任务级 `BUCKET_NAME`。完整的文件描述（包括可选 `scope/op`）另存于 `FILE_MANIFEST`，供后台解析、重试和 Checkpoint 恢复使用。如果调用方需要跨 Bucket 导入，应拆成多个 Task，避免任务持久化和重试语义出现歧义。
 
 任务执行期间 OAG 将 `FILE_LIST` 视为不可变输入快照：
 
 ```text
 index-data/notice.files[]
   ↓
-校验 bucket/objectKey/sha256
+校验 bucket/objectKey/sha256/scope/op
   ↓
-写入 T_OAG_INDEX_TASK.FILE_LIST
+写入 T_OAG_INDEX_TASK.FILE_LIST（兼容 objectKey 列表）
+写入 T_OAG_INDEX_TASK.FILE_MANIFEST（完整文件描述快照）
   ↓
-任务执行期间禁止覆盖同名 objectKey
+计算并保存 FILE_MANIFEST_HASH
+  ↓
+任务执行期间禁止覆盖同名 objectKey，也禁止改变文件级 scope/op
 ```
 
 #### 文件老化与删除策略
@@ -3683,29 +3792,46 @@ OAG 自己产生的 staging/chunk/cache 临时文件不属于生产者源文件�
 
 ### 3.4.3 文件身份与 SHA-256 完整性
 
-文件身份统一定义为：
+文件内容身份与文件解释身份分开定义：
 
 ```text
-bucket + objectKey + size + sha256
+ContentIdentity
+  = bucket + objectKey + size + sha256
+
+InterpretationIdentity
+  = dataType + parserMode + scope + op
+
+FileDescriptorIdentity
+  = ContentIdentity + InterpretationIdentity
 ```
 
-`sha256` 是 MinIO 对象**原始字节流**的 SHA-256，输出 64 位十六进制字符串。校验顺序：
+其中：
+
+- `sha256` 是 MinIO 对象**原始字节流**的 SHA-256，只覆盖 CSV 文件字节，不覆盖 notice JSON 中的 scope/op；
+- `parserMode` 由 OAG 根据文件描述推导：`LEGACY_ROW_V1` 或 `FILE_SCOPE_V2`；
+- V2 的 `scope/op` 是影响每行记录归属和写入/删除语义的输入，必须作为文件不可变描述的一部分；
+- OAG 对规范化后的完整 `files[]` Manifest 计算 `FILE_MANIFEST_HASH`，并将其纳入任务幂等判断。
+
+校验顺序：
 
 ```text
-HEAD object / size
+校验文件描述与 parserMode
+→ HEAD object / size
 → stream getObject
 → 流式计算 SHA-256
 → 与 notice.sha256 比较
+→ 计算/核对 FileDescriptorIdentity
 → 校验通过后进入 CSV Chunk 导入
 ```
 
 规则：
 
 1. `objectKey` 在 Task 结束前不可覆盖；
-2. 恢复任务时必须重新确认 `objectKey + size + sha256` 未变化；
-3. MD5 只可用于生产者本地辅助诊断，不作为 OAG 权威文件身份；
-4. **禁止假设 MinIO/S3 ETag 等于文件 MD5**，Multipart Upload 下该假设不成立；
-5. SHA-256 同时参与任务幂等、Chunk ID 和断点恢复。
+2. 恢复任务时必须重新确认 `objectKey + size + sha256` 未变化，并使用任务持久化的原始 `scope/op/parserMode`；
+3. 相同 objectKey 和文件字节若使用不同 scope/op，属于不同的 FileDescriptorIdentity，不得复用旧 Checkpoint；
+4. MD5 只可用于生产者本地辅助诊断，不作为 OAG 权威文件身份；
+5. **禁止假设 MinIO/S3 ETag 等于文件 MD5**，Multipart Upload 下该假设不成立；
+6. 文件内容 SHA-256 与文件描述指纹共同参与任务幂等、Chunk ID 和断点恢复。
 
 ### 3.4.4 文件生命周期
 
@@ -3766,7 +3892,9 @@ T_OAG_INDEX_TASK (N)
 | `SKIPPED_COUNT`        | BIGINT        |          | 去重/过滤记录数                                                     |
 | `BUCKET_NAME`          | VARCHAR(256)  |          | MinIO Bucket；OMS 任务可空；动态文件任务记录实际 Bucket；同一 Task 只允许一个 Bucket |
 | `OBJECT_PREFIX`        | VARCHAR(1024) |          | MinIO 公共 Object Prefix；OMS 任务可空                              |
-| `FILE_LIST`            | TEXT          |          | JSON String Array；当前 Task 的全部 objectKey；有 MinIO 文件输入的任务使用    |
+| `FILE_LIST`            | TEXT          |          | JSON String Array；当前 Task 的全部 objectKey；保持现有 API/查询兼容 |
+| `FILE_MANIFEST`         | TEXT          |          | JSON Array；完整 MinioCsvFile 快照，包含 objectKey/size/sha256/rowCount/parserMode/scope/op；重试与恢复的权威文件描述 |
+| `FILE_MANIFEST_HASH`    | VARCHAR(64)   |          | 规范化 FILE_MANIFEST（并包含 dataType/importMode）的 SHA-256；参与幂等判断 |
 | `ERR_FILE_LIST`        | TEXT          |          | JSON String Array；本次执行失败或需要重处理的 objectKey                    |
 | `FILE_RETENTION_UNTIL` | TIMESTAMP     |          | 源文件硬 TTL 对应的最晚可恢复时间；OMS 可空                                   |
 | `CHECKPOINT`           | TEXT          |          | 版本化 JSON Checkpoint；数据库类型统一使用 TEXT                           |
@@ -3779,13 +3907,35 @@ T_OAG_INDEX_TASK (N)
 | `UPDATE_TIME`          | TIMESTAMP     | NOT NULL | 最近状态更新时间                                                     |
 | `COMPLETION_TIME`      | TIMESTAMP     |          | 完成时间                                                         |
 
-数据库中的 `FILE_LIST / ERR_FILE_LIST / ERROR_CODE_LIST` 使用 `TEXT` 存储 JSON Array，而不是使用文档伪类型 `Array[String]`。API 层统一反序列化为 `Array[String]` 返回：
+数据库中的 `FILE_LIST / ERR_FILE_LIST / ERROR_CODE_LIST` 继续使用 `TEXT` 存储 JSON Array，以保持现有查询 API 兼容：
 
 ```text
 FILE_LIST        = [".../part-00000.csv", ".../part-00001.csv"]
 ERR_FILE_LIST    = [".../part-00001.csv"]
 ERROR_CODE_LIST  = ["VECTOR_WRITE_FAILED", "SEARCH_WRITE_FAILED"]
 ```
+
+新增 `FILE_MANIFEST` 使用 `TEXT` 保存完整 JSON 文件描述快照，不改变现有 `FILE_LIST` 的返回结构：
+
+```json
+[
+  {
+    "objectKey": ".../part-00000.csv",
+    "size": 128,
+    "sha256": "7c222f...",
+    "parserMode": "FILE_SCOPE_V2",
+    "scope": {
+      "objectTypeId": "o001",
+      "objectTypeName": "Device",
+      "propertyId": "p001",
+      "propertyName": "brand"
+    },
+    "op": "UPSERT"
+  }
+]
+```
+
+旧任务没有 `FILE_MANIFEST` 时按历史 V1 逐行格式恢复；新任务必须持久化完整 Manifest。API 层继续将 `FILE_LIST / ERR_FILE_LIST` 反序列化为 `Array[String]` 返回。
 
 字段语义：
 
@@ -3944,11 +4094,11 @@ TENANT_ID + ONTOLOGY_ID + REQUEST_ID
 相同 requestId + 相同请求语义
 → 返回原 taskId / 原 tasks
 
-相同 requestId + 不同 dataType/importMode/文件身份
+相同 requestId + 不同 dataType/importMode/文件描述身份（含 parserMode/scope/op）
 → 409 IDEMPOTENCY_CONFLICT
 ```
 
-文件关联 Task 时进一步使用 `triggerTaskId + files[].objectKey + size + sha256` 校验通知幂等。
+文件关联 Task 时进一步使用 `triggerTaskId + FILE_MANIFEST_HASH` 校验通知幂等。仅文件 SHA-256 相同但 scope/op 不同，仍属于不同请求语义。
 
 ---
 
@@ -3971,7 +4121,7 @@ CSV 行先解析 EnumType.id 与 EnumValue.id，再按 (enum_type_id, enum_value
 
 #### INSTANCE_VALUE
 
-唯一业务范围：`object_type_id + property_id + normalized(value)`。Embedding 复用第 2.5.2 节：`{value}` + `{synonyms}`；`synonyms` 不参与业务唯一键。
+唯一业务范围：`object_type_id + property_id + normalized(value)`。V1 从 CSV 每行解析归属字段、`value`、`synonyms` 和行级 `op`；V2 先从文件描述读取并校验 `scope/op`，CSV 每行只解析 `value`，再由 OAG 注入文件级归属和操作。两种模式最终统一为相同 SearchRecord。Embedding 复用第 2.5.2 节：`{value}` + `{synonyms}`；`synonyms` 不参与业务唯一键，V2 未提供 synonyms 时按空值处理。
 
 > **所有导入路径都必须保证同一个业务唯一键最终在 GaussVector 和 OpenSearch 中各只有一条有效记录；GaussVector 通过对应记录的主键或唯一索引约束写入，Enum 按 §2.4.6 合并绑定。**
 
@@ -4069,27 +4219,31 @@ MinIO InputStream
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "fileIndex": 0,
   "objectKey": "onto-retrieval/t1/ontology/INSTANCE_VALUE/task/part-00000.csv",
   "fileSha256": "7c222fb2927d828af22f592134e8932480637c0d4d7b31a7d7e6c80b7f5506ab",
   "fileSize": 183421234,
+  "parserMode": "FILE_SCOPE_V2",
+  "fileDescriptorHash": "sha256-of-canonical-file-descriptor",
   "committedRowEnd": 49999,
   "lastChunkId": "c4b2...",
-  "updatedAt": "2026-08-23T15:00:00+08:00"
+  "updatedAt": "2026-12-05T15:00:00+08:00"
 }
 ```
+
+新任务使用 Checkpoint version 2，记录 `parserMode` 和 `fileDescriptorHash`；`scope/op` 从任务的 `FILE_MANIFEST` 读取，不在每个 Checkpoint 重复保存。历史 version 1 Checkpoint 继续按 V1 逐行格式恢复，不要求回填文件级元数据。
 
 **不新增 `T_OAG_INDEX_CHUNK`，也不逐 Chunk 持久化 `gauss_status / opensearch_status`。** 单 Chunk 过程状态进入日志和指标，Task 只持久化连续安全点。
 
 ### 3.7.3 稳定 Chunk ID
 
 ```text
-chunkSource = objectKey + "\n" + fileSha256 + "\n" + rowStart + ":" + rowEnd
+chunkSource = objectKey + "\n" + fileSha256 + "\n" + fileDescriptorHash + "\n" + rowStart + ":" + rowEnd
 chunkId     = SHA-256(UTF-8(chunkSource))
 ```
 
-Chunk ID 同时绑定不可变文件身份和确定性行范围。同一个文件使用固定 `chunkRows` 重建后必须得到相同 Chunk ID。
+Chunk ID 同时绑定文件内容身份、文件解释身份（parserMode/scope/op）和确定性行范围。同一个文件描述使用固定 `chunkRows` 重建后必须得到相同 Chunk ID；相同 CSV 字节但 scope/op 不同必须得到不同 Chunk ID。
 
 ### 3.7.4 单端成功故障窗口
 
@@ -4111,20 +4265,21 @@ OpenSearch
 ### 3.7.5 恢复流程
 
 ```text
-1. 读取 FILE_LIST + CHECKPOINT
-2. 根据 fileIndex 定位当前对象
-3. HEAD MinIO 校验 size
-4. 流式重新计算 SHA-256
-5. objectKey/size/hash 变化 → FILE_CHANGED / CHECKSUM_MISMATCH，禁止续跑
-6. nextRow = committedRowEnd + 1
-7. 按固定 chunkRows 重建 row range + chunkId
-8. 未完成 Chunk 对 GaussVector / OpenSearch 整体幂等重放
-9. 两端成功并 Verify → 原子 UPDATE CHECKPOINT
-10. 当前文件完成 → fileIndex++
-11. 全部文件完成 → VERIFYING → PUBLISHING → FINISHED
+1. 读取 FILE_MANIFEST + FILE_LIST + CHECKPOINT；历史任务无 FILE_MANIFEST 时按 V1 兼容恢复
+2. 根据 fileIndex 定位当前文件描述和 objectKey
+3. 从持久化 Manifest 恢复 parserMode/scope/op，不重新推断、不接受调用方修改
+4. HEAD MinIO 校验 size
+5. 流式重新计算 SHA-256
+6. objectKey/size/hash 或 fileDescriptorHash 变化 → FILE_CHANGED / CHECKSUM_MISMATCH，禁止续跑
+7. nextRow = committedRowEnd + 1
+8. 按固定 chunkRows 和 fileDescriptorHash 重建 row range + chunkId
+9. 未完成 Chunk 对 GaussVector / OpenSearch 整体幂等重放
+10. 两端成功并 Verify → 原子 UPDATE CHECKPOINT
+11. 当前文件完成 → fileIndex++
+12. 全部文件完成 → VERIFYING → PUBLISHING → FINISHED
 ```
 
-恢复必须同时依赖 `FILE_LIST + fileSha256 + fileSize + committedRowEnd`；禁止只保存行号而丢失文件身份。
+恢复必须依赖 `FILE_MANIFEST + FILE_LIST + fileSha256 + fileSize + fileDescriptorHash + committedRowEnd`；禁止只保存行号或只保存 objectKey 而丢失 scope/op 等文件解释信息。历史 V1 任务可由旧 FILE_LIST/Checkpoint 继续恢复。
 
 ---
 
@@ -4222,6 +4377,10 @@ ERR_FILE_LIST 非空
 | `PROPERTY_NOT_FOUND`     | `FIX_AND_RESUBMIT`      | Property 不存在或映射错误                    |
 | `OBJECT_TYPE_MISMATCH`   | `FIX_AND_RESUBMIT`      | ObjectType 与 Property 归属冲突           |
 | `CSV_SCHEMA_ERROR`       | `FIX_AND_RESUBMIT`      | CSV Header/字段格式错误，需要重新生成文件           |
+| `CSV_FILE_METADATA_INCOMPLETE` | `FIX_AND_RESUBMIT` | V2 scope/op 缺失或不完整，需要补齐文件级元数据 |
+| `CSV_FILE_SCOPE_MISMATCH` | `FIX_AND_RESUBMIT` | 文件级 ObjectType/Property ID、名称或归属关系不一致 |
+| `CSV_FILE_OPERATION_INVALID` | `FIX_AND_RESUBMIT` | 文件级 op 与 importMode 不匹配或操作值非法 |
+| `CSV_OPERATION_CONFLICT` | `FIX_AND_RESUBMIT` | 同一业务键在同一 Task 内出现冲突操作 |
 | `MINIO_OBJECT_NOT_FOUND` | `REUPLOAD_AND_RESUBMIT` | MinIO 源对象不存在                         |
 | `CHECKSUM_MISMATCH`      | `REUPLOAD_AND_RESUBMIT` | 文件内容已变化/损坏，不能覆盖原 objectKey 后直接 retry |
 | `SOURCE_FILE_EXPIRED`    | `REUPLOAD_AND_RESUBMIT` | 已超过源文件硬 TTL，原 Task 不再保证可恢复           |
@@ -7920,6 +8079,8 @@ oag_import_source_rows
 oag_import_unique_values
 oag_import_final_index_rows
 oag_import_file_bytes
+oag_import_file_total{dataType,parserMode,status}
+oag_import_parser_rows{dataType,parserMode}
 oag_import_sha256_verify_duration
 oag_import_chunk_total
 oag_import_chunk_duration
@@ -8233,6 +8394,25 @@ objectKey 被覆盖
 file size 变化
 Multipart ETag 与摘要不一致
 源文件过期
+```
+
+V1/V2 文件协议兼容性覆盖：
+```text
+V1：files[].scope/op 均缺省，按原 CSV Header 逐行解析
+V2：scope 四字段 + op 完整提供，CSV 仅 value，按文件级元数据解析
+scope 缺字段 / 空值
+仅提供 scope、不提供 op
+仅提供 op、不提供 scope
+V2 请求却上传 V1 Header
+V1 请求却上传 value-only Header
+METADATA_ENUM 携带 scope/op
+FULL_REPLACE 携带 DELETE
+INCREMENTAL 文件级 UPSERT / DELETE
+同一请求混合 V1/V2 INSTANCE_VALUE 文件
+同一对象属性拆分多个 part 文件
+同一业务键跨文件出现 UPSERT/DELETE 冲突
+相同 CSV 字节、不同 scope/op 的 Manifest Hash 和 Chunk ID 不同
+旧任务无 FILE_MANIFEST、旧 Checkpoint version=1 的恢复兼容
 ```
 
 故障注入至少覆盖：
