@@ -811,8 +811,11 @@ OpenSearch `_source` 与 GaussVector 标量返回列必须同时保留：
 
 ```text
 value
-property_bindings[] → object_type_id, object_type_name, property_id, property_name, defaultDataValue
+defaultDataValue
+property_bindings[] → object_type_id, object_type_name, property_id, property_name
 ```
+
+`defaultDataValue` 与 `value` 一一绑定，属于父记录级字段；不放入 `property_bindings[]`。
 
 因此 Dense 与 Lexical 两条通道都可以在不额外访问 OMS/NebulaGraph 的情况下，把 Value 的真实归属 ID + 名称送入 SearchHit Normalizer。
 
@@ -830,7 +833,7 @@ property_bindings[] → object_type_id, object_type_name, property_id, property_
 
 ### 2.4.6 枚举值唯一行与对象属性绑定列表
 
-在同一租户、同一本体的一个生效 Generation 内，`t_oag_enum_{ontology_id}` 对每个 `normalized(value)` 保存 **1 行、1 个 1024 维向量**。OpenSearch 对应 **1 个父文档**。不同 EnumType、不同对象或同一对象的多个属性引用同一值时，每个不同的对象属性对在 `property_bindings[]` 中占一项。每个元素完整保存一组对象、属性和物理过滤值。
+在同一租户、同一本体的一个生效 Generation 内，`t_oag_enum_{ontology_id}` 对每个 `normalized(value)` 保存 **1 行、1 个 1024 维向量**。OpenSearch 对应 **1 个父文档**。不同 EnumType、不同对象或同一对象的多个属性引用同一值时，每个不同的对象属性对在 `property_bindings[]` 中占一项。父记录保存唯一的 `value + defaultDataValue`；每个绑定元素只保存一组对象与属性关系。
 
 **记录身份与字段**
 
@@ -844,12 +847,12 @@ property_bindings[] → object_type_id, object_type_name, property_id, property_
 | 字段 | GaussVector | OpenSearch | 说明 |
 |---|---|---|---|
 | `value_key`、`value` | `CHAR(64)` 主键、`VARCHAR(4096 CHAR) NOT NULL` | `_id`、`text` + `value.keyword` | 前者定位记录，后者返回标准枚举值 |
+| `defaultDataValue` | `TEXT`，父记录字段，可选 | `keyword` | 与 `value` 一一绑定的数据库原始值；保留 `"0"`、前导零等原始编码。同一规范值的所有引用必须使用同一个编码 |
 | `vector` | `DOUBLE[] NOT NULL` | — | 每个值一份，沿用 §2.4.4 的 GsIVFFLAT / COSINE |
 | `display_*`、`description_*`、`synonyms` | 各语言槽位及同义词分别用 `TEXT` | 沿用 §2.4.3 的全文映射 | 值级公共文本。语言槽位为 zh、en、lang_1、lang_2，同义词用 LF 分隔 |
 | `property_bindings` | `JSONB NOT NULL`，根节点为数组 | `nested` | 在已发布的值记录中至少有一项。写入端校验元素结构和 ID，按 `(object_type_id, property_id)` 稳定排序以便重放和双端比对 |
 | `[].object_type_id`、`[].property_id` | JSON 字符串，分别最多 256、512 字符 | 均为 `keyword` | 均必填。入库前校验该 Property 确实属于该 ObjectType |
 | `[].object_type_name`、`[].property_name` | JSON 字符串，各最多 512 字符 | 均为 `keyword` | 均必填，保存当前模型的权威名称快照，用于回传和精排 |
-| `[].defaultDataValue` | JSON 字符串，可选 | `keyword` | 该绑定下的数据库原始值。保留 `"0"`、前导零等原始编码 |
 | `[].display_*`、`[].description_*`、`[].synonyms` | 可选的绑定级文本，按固定字段展开 | `nested` 元素内的全文字段 | 仅当不同绑定对同名值有各自的释义、显示名或别名时保存差异 |
 
 例如，标准值“华为”被三个属性引用。下面是一条父记录的检索字段节选。
@@ -857,18 +860,19 @@ property_bindings[] → object_type_id, object_type_name, property_id, property_
 ```json
 {
   "value": "华为",
+  "defaultDataValue": "0",
   "property_bindings": [
     {
       "object_type_id": "ot_device", "object_type_name": "Device",
-      "property_id": "p_brand", "property_name": "brand", "defaultDataValue": "HW"
+      "property_id": "p_brand", "property_name": "brand"
     },
     {
       "object_type_id": "ot_device", "object_type_name": "Device",
-      "property_id": "p_vendor", "property_name": "vendor", "defaultDataValue": "0"
+      "property_id": "p_vendor", "property_name": "vendor"
     },
     {
       "object_type_id": "ot_site", "object_type_name": "Site",
-      "property_id": "p_supplier", "property_name": "supplier", "defaultDataValue": "HUAWEI"
+      "property_id": "p_supplier", "property_name": "supplier"
     }
   ]
 }
@@ -882,7 +886,7 @@ GaussDB 的绑定过滤可以共用 `WHERE property_bindings @> CAST(? AS JSONB)
 |---|---|---|
 | 仅对象 `ot_device` | `[{"object_type_id":"ot_device"}]` | `Device.brand` 和 `Device.vendor` |
 | 仅属性 `p_brand` | `[{"property_id":"p_brand"}]` | `Device.brand`。若属性 ID 只在对象内唯一，可返回多组归属 |
-| 同时指定 `ot_device`、`p_brand` | `[{"object_type_id":"ot_device","property_id":"p_brand"}]` | 仅 `Device.brand`，物理码为 `"HW"` |
+| 同时指定 `ot_device`、`p_brand` | `[{"object_type_id":"ot_device","property_id":"p_brand"}]` | 仅 `Device.brand`；父记录返回 `defaultDataValue="0"` |
 | 同时指定 `ot_site`、`p_brand` | `[{"object_type_id":"ot_site","property_id":"p_brand"}]` | 空。示例中 `Site` 仅绑定 `supplier` |
 
 OpenSearch 双 ID 过滤示例。多组已链接的候选按“组内 AND、组间 OR”查询，保留请求提供的配对。若要取回全部匹配绑定，需检查 `inner_hits` 的命中总数和返回数。对本例的 ID 精确过滤，超出返回窗口时可从父文档的完整绑定列表按同一对 ID 筛选。
@@ -909,18 +913,18 @@ OpenSearch 双 ID 过滤示例。多组已链接的候选按“组内 AND、组�
 
 - **向量与全文召回。** 共享的显示名、描述按语言取一致内容，共享同义词取各绑定规范化后的交集；其余文本随各自绑定保存。§2.4.2 的 Embedding 使用标准值和公共文本，只有该输入发生变化才重新向量化。BM25 对绑定特有词的匹配与归属过滤放在同一个 `nested` 元素中，仅向该绑定传递这条证据。
 - **带归属的 TopK。** 目标是取指定归属范围内的 K 个值。应检查现网执行计划。若 GsIVFFLAT 路径无法在该范围取足候选，先用绑定条件取得合格值键，再在该集合内按 COSINE 排序取 K；无归属提示时走全本体值检索。普通 GIN 的标量过滤和 ANN 的条件下推须分别验证。若另行采用支持整型数组过滤的 GsDiskANN 混合索引，可将每个对象属性对映射为本体内稳定编号，由绑定列表同步派生 `binding_ids BIGINT[]`，通过编号集合求交进行索引内过滤；该列为可选优化。
-- **回传与融合。** 父记录按值排名，Normalizer 将符合归属与命中证据的绑定分别展开为 §4.3 的 SearchHit。公共文本在 value-only 查询中命中时，所有合法归属均可进入候选。按 §4.3.2 的通道与归属去重，引用数不增加父记录分数。最终 `canonicalValue` 取父记录 `value`，`objectType`、`property` 和 `defaultDataValue` 取同一个选中绑定。
+- **回传与融合。** 父记录按值排名，Normalizer 将符合归属与命中证据的绑定分别展开为 §4.3 的 SearchHit。公共文本在 value-only 查询中命中时，所有合法归属均可进入候选。按 §4.3.2 的通道与归属去重，引用数不增加父记录分数。最终 `canonicalValue` 和 `defaultDataValue` 均取父记录；`objectType`、`property` 及其名称取同一个选中绑定。
 
 **构建、迁移与验收**
 
 | 操作 | 对同一 `value_key` 的处理 |
 |---|---|
-| 全量构建 / 旧索引迁移 | 在 Staging Generation 按值跨文件、跨 Chunk 归并，按对象与属性 ID 去重，再生成向量和父文档。原行的名称与 `defaultDataValue` 一并迁入所属绑定。同一快照内同一绑定出现冲突物理码时，记录来源并阻止发布。局部重建先保留覆盖范围外的绑定 |
-| 增量 UPSERT | 在原集合中新增或覆盖请求指定的绑定，保留其他引用。名称或物理码变化仅刷新绑定。若修改的是标准值，按旧键解绑定，再向新键绑定 |
+| 全量构建 / 旧索引迁移 | 在 Staging Generation 按值跨文件、跨 Chunk 归并，按对象与属性 ID 去重，再生成向量和父文档。对同一规范 `value` 汇总并校验所有来源行的 `defaultDataValue`，一致时只写入父记录一次；出现不同编码时记录冲突并阻止发布。对象与属性名称快照迁入对应绑定。局部重建先保留覆盖范围外的绑定 |
+| 增量 UPSERT | 在原集合中新增或覆盖请求指定的绑定，保留其他引用。绑定名称变化只刷新绑定；`defaultDataValue` 变化更新父记录级字段，并对该 `value` 的所有引用生效。若修改的是标准值，按旧键解绑定，再向新键绑定 |
 | 增量 DELETE | 移除指定绑定并更新两端的完整快照。最后一个引用被移除时才删除值记录和父文档。重放已完成的删除结果相同 |
 | 并发与故障重放 | 对同一值按持久化导入顺序串行合并，Gauss 事务内以唯一键处理首插竞争并锁定现有行。导入控制状态记录已应用操作序号，含末次删除的水位。重放以已提交的最新快照或删除标记修复 OpenSearch，并用单调写入版本拒绝迟到的旧快照。两端核对通过后推进 §3.7 的 Checkpoint |
 
-发布前分别核对 **Gauss 行数、OpenSearch 父文档数、源数据规范值去重数三者相等**，并逐值核对去重后的绑定集合及物理码。用上例验证跨 Chunk 重放后仍为 1 行 3 个绑定，删除 `Device.brand` 后为 1 行 2 个绑定，删除最后一项后为 0 行。对高引用值同时验证最大绑定数、父文档大小和完整回传；超出部署的 nested 容量时报告具体值与引用数，保留原生效 Generation。迁移时记录全量快照的增量起点，并按顺序向新索引补齐到切换水位。依 §3.6.3 完成双端验证后切换读流量；回退使用已追平写入水位的旧 Generation。
+发布前分别核对 **Gauss 行数、OpenSearch 父文档数、源数据规范值去重数三者相等**，并逐值核对父记录 `defaultDataValue` 与源数据一致、绑定集合完整且无重复。用上例验证跨 Chunk 重放后仍为 1 行、1 个父级 `defaultDataValue`、3 个绑定；删除 `Device.brand` 后仍为 1 行、1 个父级编码、2 个绑定；删除最后一项后为 0 行。对高引用值同时验证最大绑定数、父文档大小和完整回传；超出部署的 nested 容量时报告具体值与引用数，保留原生效 Generation。迁移时记录全量快照的增量起点，并按顺序向新索引补齐到切换水位。依 §3.6.3 完成双端验证后切换读流量；回退使用已追平写入水位的旧 Generation。
 
 实现参考见 [GaussDB JSONB 索引](https://support.huaweicloud.com/centralized-ref-v10-gaussdb/gaussdb-38-0258.html)、[GaussDB 向量标量混合索引约束](https://support.huaweicloud.com/intl/zh-cn/centralized-vector-devg-v10-gaussdb/gaussdb-80-0012.html) 和 [OpenSearch nested 字段与匹配项返回](https://docs.opensearch.org/latest/mappings/supported-field-types/nested/)。
 
@@ -935,7 +939,7 @@ OpenSearch 双 ID 过滤示例。多组已链接的候选按“组内 AND、组�
 
 1. **召回粒度是唯一枚举值**：TopK 统计的是不同 `value_key` 的数量，不是 `property_bindings[]` 的元素数量。同一个 `value` 被 10 个对象属性引用，仍只占 1 个 TopK 名额。
 2. **归属过滤粒度是绑定元素**：`property_id`、`object_type_id` 以及名称快照都属于同一个 `property_bindings[]` 元素；多个条件必须在同一个 nested/JSONB 元素内同时成立。
-3. **值与编码按绑定返回**：父记录保存唯一标准 `value`；`defaultDataValue` 保存在对应绑定中。选中哪一个 `(object_type_id, property_id)`，就返回该绑定自己的 `defaultDataValue`，禁止从其他绑定取码。
+3. **值与编码按父记录返回**：`value` 与 `defaultDataValue` 一一绑定，二者都保存在唯一枚举值父记录上；`property_bindings[]` 只描述引用该值的对象属性关系。
 4. **Dense 与 Lexical 共用业务身份**：GaussVector 和 OpenSearch 都以 `value_key` 标识同一条父记录；Dense 只在 GaussVector 执行，Keyword Fuzzy 只在 OpenSearch 执行，结果按 `value_key` 对齐。
 5. **先过滤再取 TopK**：存在对象属性作用域时，必须尽可能在召回阶段施加作用域过滤，不能先全局取 TopK 再在应用层过滤，否则容易因过滤后候选不足而漏召回。
 6. **引用数不影响值分数**：同一值的绑定数量不能重复增加该值在单个召回通道中的排名或 RRF 分数。
@@ -1164,7 +1168,7 @@ flowchart TD
     E --> X[展开匹配的 property_bindings]
     X --> G[按 object_type_id + property_id 分组]
     G --> RR[Enum Dense + Enum Lexical RRF]
-    RR --> O[返回 value + 归属 ID/name + defaultDataValue]
+    RR --> O[返回 value + defaultDataValue + 归属 ID/name]
 ```
 
 处理顺序：
@@ -1176,7 +1180,7 @@ flowchart TD
 5. 根据查询作用域展开绑定：有过滤条件时只展开匹配的绑定；Value-only 时展开父记录中的全部绑定。
 6. 展开后的绑定按 `(object_type_id, property_id)` 归属分组，沿用 `4.3` 的 SearchHit 结构及 `4.4` 的 Value Weighted RRF 规则。
 7. 同一绑定在同一通道内只保留一次 rank；不同绑定不会因为共享同一个父值而相互覆盖。父值排名传递给其合法绑定候选，但绑定数量不累加父值分数。
-8. 最终 `canonicalValue` 取父记录 `value`；`objectTypeId / objectTypeName / propertyId / propertyName / defaultDataValue` 必须全部来自同一个被选中的 `property_bindings[]` 元素。
+8. 最终 `canonicalValue` 和 `defaultDataValue` 均取唯一枚举值父记录；`objectTypeId / objectTypeName / propertyId / propertyName` 取同一个被选中的 `property_bindings[]` 元素。
 
 **去重层次必须区分：**
 
@@ -1195,20 +1199,19 @@ flowchart TD
 {
   "valueKey": "sha256-value-key",
   "canonicalValue": "华为",
+  "defaultDataValue": "0",
   "matchedBindings": [
     {
       "objectTypeId": "ot_device",
       "objectTypeName": "Device",
       "propertyId": "p_brand",
-      "propertyName": "brand",
-      "defaultDataValue": "0"
+      "propertyName": "brand"
     },
     {
       "objectTypeId": "ot_site",
       "objectTypeName": "Site",
       "propertyId": "p_supplier",
-      "propertyName": "supplier",
-      "defaultDataValue": "0"
+      "propertyName": "supplier"
     }
   ]
 }
@@ -1216,9 +1219,10 @@ flowchart TD
 
 约束：
 
-- `canonicalValue` 是唯一父记录的标准枚举值；
-- `defaultDataValue` 是绑定级数据库原始值，必须与该绑定的 `canonicalValue` 成对返回；
-- 不允许把 `defaultDataValue` 聚合成父记录的单值字段，因为同一个标准名称在不同 Property 下可能映射到不同物理编码；
+- `canonicalValue` 与 `defaultDataValue` 均为父记录字段，二者一一绑定；
+- `defaultDataValue` 是该枚举值对应的数据库原始值，所有引用该 `value` 的对象属性共享同一个编码；
+- `property_bindings[]` 只返回对象属性 ID/name，不重复携带 `defaultDataValue`；
+- 同一规范 `value` 的不同来源行若出现不同 `defaultDataValue`，视为数据一致性冲突，阻止该值写入或阻止新 Generation 发布，不允许按属性分别存码；
 - 对一个值的所有引用进行展开时，返回所有合法绑定；若绑定数超过接口响应保护阈值，应采用分页/分批回传或显式标记，不得静默按 TopK 截断绑定列表；
 - Value-only 查询可能返回同一 `canonicalValue` 对应的多个 Property 候选，这是合法结果，不应因值相同而合并掉不同归属。
 
@@ -1230,9 +1234,9 @@ flowchart TD
 | Property 名称提示 | `value=华为, property=brand` | Property 名称先解析 ID，再仅返回对应绑定；同名 Property 多归属时保留多个候选 |
 | Property ID 过滤 | `value=华为, property_id=p_brand` | 返回引用该 Property ID 的所有实际绑定，不产生不存在的 ObjectType/Property 组合 |
 | ObjectType ID 过滤 | `value=华为, object_type_id=ot_device` | 返回 Device 下引用“华为”的所有属性绑定 |
-| 双 ID 精确过滤 | `value=华为, object_type_id=ot_device, property_id=p_brand` | 只返回 Device.brand，编码取该绑定的 `defaultDataValue` |
+| 双 ID 精确过滤 | `value=华为, object_type_id=ot_device, property_id=p_brand` | 只返回 Device.brand；`defaultDataValue` 从父记录返回 |
 | TopK 去重 | “华为”被 10 个 Property 引用，`topK=3` | “华为”只占 1 个父记录 TopK 名额，10 个引用均可从绑定列表展开 |
-| 编码差异 | 同一 `value` 在两个 Property 下对应不同编码 | 两个编码分别保存在各自绑定中，返回时不串码 |
+| 编码一致性冲突 | 同一规范 `value` 的来源行出现不同 `defaultDataValue` | 作为数据冲突阻止该值写入/新 Generation 发布；不允许在不同绑定内保存不同编码 |
 | 错误组合 | `ot_device + p_supplier`，但该绑定不存在 | 返回无匹配绑定，不允许用其他对象的 `p_supplier` 误匹配 |
 
 验收时除 Recall@K 外，必须增加：
@@ -1243,7 +1247,7 @@ UniqueParentRows / UniqueOpenSearchDocs
 BindingExpansionCompleteness
 BindingPairPrecision
 Value-to-Property Mapping Accuracy
-defaultDataValue Binding Consistency
+Parent-level defaultDataValue Consistency
 FilteredTopK Fill Rate
 DuplicateParentHitRate
 ```
@@ -3085,10 +3089,10 @@ property_id,property_name,object_type_id,object_type_name,value,display_zh,displ
 | `description_lang_1` | `description_lang_1` | 额外语言 1 描述                      |
 | `description_lang_2` | `description_lang_2` | 额外语言 2 描述                      |
 | `synonyms`           | `synonyms`           | 换行分隔的平铺同义词字符串；CSV 使用 `\n` 转义分隔 |
-| `defaultDataValue`   | `property_bindings[].defaultDataValue` | 枚举值对应的数据库值                     |
+| `defaultDataValue`   | `defaultDataValue`（父记录字段） | 与 `value` 一一绑定的枚举值数据库原始值；同一规范值的所有引用共享该值 |
 | `op`                 | 导入操作                 | `UPSERT` / `DELETE`            |
 
-相同规范枚举值的 CSV 行按 §2.4.6 归并。表中的显示名、描述和同义词先随输入绑定校验，再归入值级公共文本或该绑定的差异字段。
+相同规范枚举值的 CSV 行按 §2.4.6 归并。CSV 中每行仍携带来源行的 `defaultDataValue`，但 OAG 必须校验同一规范 `value` 的所有来源行编码一致，随后只将该值写入父记录一次；编码不一致时任务失败。表中的显示名、描述和同义词先随输入绑定校验，再归入值级公共文本或该绑定的差异字段。
 
 示例：
 
@@ -4840,7 +4844,7 @@ valueLinks[]
        ├─ objectTypeId
        ├─ objectTypeName
        ├─ score
-       └─ defaultDataValue   # Enum 可选
+       └─ defaultDataValue   # Enum 可选，来自 Enum 父记录
 ```
 
 示例：
@@ -4962,7 +4966,7 @@ Enum / Instance Value
   → 值 4 路 RRF
   → 完成 actual value + property_id + property_name + object_type_id + object_type_name 的确定性归属解析
   → 压缩为 valueLinks[]
-  → valueLinks 只保留 value + owner ID/name + score (+ defaultDataValue)
+  → valueLinks 只保留 value + defaultDataValue（Enum 父记录字段）+ owner ID/name + score
   → 不把 lexical/dense supporting evidence 传给精排 LLM
 ```
 
