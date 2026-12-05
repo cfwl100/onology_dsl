@@ -2408,6 +2408,7 @@ sequenceDiagram
 
 数据同步过程中，管理台/OMS **不得再次调用** `index-data/notice`；该通知由持有文件信息和校验和的 OAC 发起，从而避免一个文件被重复注册为两个任务。
 
+批量对象属性抽取的 OAG→OAC 接口、`Property.retrieval.enabled` 校验、OMS binding/数据源连接解析、对象级 CSV 文件组及逐对象 notice 流程，详见配套文档：[OAC 语义字段批量抽取与 MinIO 交付接口设计方案](./OAC语义字段批量抽取与MinIO交付接口设计方案.md)。
 
 ### 3.3.3 MinIO 索引数据通知
 
