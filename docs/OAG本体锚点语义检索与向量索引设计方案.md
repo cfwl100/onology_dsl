@@ -1041,7 +1041,7 @@ TopK 统计唯一 (enum_type_id, enum_value_id)，不是绑定元素数量，也
 发布前核对 Gauss 父记录数、OpenSearch 父文档数、源数据 distinct (enum_type_id, enum_value_id) 数三者相等；逐条校验父级类型、value、defaultDataValue 和绑定集合。必须验证：相同 value 跨两个 EnumType 保留两条父记录；同一 EnumValue 被三个 Property 引用仍为一条父记录、一个向量、三个绑定；删除一个绑定不删除父记录，删除最后一个绑定才按策略删除记录。EnumType.defaultValue 必须指向 values[] 中已有元素，不能额外生成索引记录。
 
 ---
-### 2.4.7 多条件混合检索逻辑：Value + Property / ObjectType 联合查询
+### 2.4.7 多条件混合检索逻辑：Value + EnumType / Property / ObjectType 联合查询
 
 本节定义枚举值在 GaussVector 与 OpenSearch 中的在线混合检索逻辑。检索目标不是把一个枚举值的多组引用拆成多条可竞争 TopK 的记录，而是**先以唯一枚举值父记录为召回单元，再按查询条件筛选或展开其对象属性绑定**。
 
@@ -1082,7 +1082,7 @@ TopK 统计唯一 (enum_type_id, enum_value_id)，不是绑定元素数量，也
 | bindingFilters[].objectTypeId | 否 | ObjectType 确定性 ID |
 | bindingFilters[].propertyId | 否 | Property 确定性 ID |
 | defaultDataValue | 否 | 数据库原始编码的精确过滤条件，作用于父记录字段 |
-| topK | 是 | 返回的唯一枚举值数量，不是绑定元素数量 |
+| topK | 是 | 返回的唯一 EnumValue 父记录数量，按 (enum_type_id, enum_value_id) 去重，不按 value 文本去重，也不是绑定元素数量 |
 
 过滤语义统一为：**单个 bindingFilter 内字段 AND，不同 bindingFilter 之间 OR**。
 
