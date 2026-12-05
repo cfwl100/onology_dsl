@@ -1383,6 +1383,371 @@ DuplicateParentHitRate
 
 其中 FilteredTopK Fill Rate 用于验证带归属过滤时能否在过滤范围内返回足量唯一值；BindingExpansionCompleteness 用于验证父记录召回后是否完整带回全部合法对象属性引用；Parent-level defaultDataValue Consistency 用于验证同一规范值的所有来源行与两端索引中的父级编码一致。
 
+
+### 2.4.8 JSONB 绑定存储的性能分析与测试方案
+
+本节针对 property_bindings 采用 JSONB 扁平数组存储对象属性归属的设计，评估其对 GaussVector 入库、GIN 索引、Dense 过滤检索，以及 OpenSearch Nested 索引、Keyword 检索和结果回传的影响。性能结论必须通过目标环境的执行计划和压测数据得出，不能仅凭 JSONB / Nested 的数据结构推断索引一定生效。
+
+#### 2.4.8.1 性能分析对象与关键变量
+
+定义统一的数据规模：
+
+| 符号 | 含义 | 统计口径 |
+|---|---|---|
+| S | 来源记录数 | CSV / MinIO 中原始 Enum Value 来源行数 |
+| N | 唯一枚举值数 | 按 value_key 去重后的父记录数，也是向量数 |
+| M | 对象属性绑定总数 | 所有父记录 property_bindings[] 元素数量之和 |
+| B_avg | 平均绑定数 | M / N |
+| B_p95 | 绑定数 P95 | 单个父记录绑定数的 P95 |
+| B_max | 最大绑定数 | 单个父记录的最大绑定数 |
+| D | 去重比例 | 1 - N / S，用于观察多来源重复值聚合程度 |
+| F | 过滤选择率 | 满足对象属性归属过滤的父记录数 / N |
+
+需要同时关注 N 和 M，不能只用父记录行数评估容量。JSONB 方案的主要数据规模由唯一值父记录数 N 决定，但绑定数组的序列化、GIN 索引项和 OpenSearch Nested 子文档规模会随 M 增长。
+
+**GaussVector / GaussDB 的主要成本：**
+
+1. **JSONB 聚合成本**：来源行按 value_key 分组，逐条合并并去重 (object_type_id, property_id)。单个父记录的绑定越多，聚合、排序、JSONB 序列化和单行写入的数据量越大。
+2. **GIN 索引成本**：GIN 为 JSONB 中的键和值建立倒排索引，能够辅助 @> 等包含查询，但会增加全量索引构建时间、磁盘占用以及 INSERT / UPDATE / DELETE 的维护成本。索引项规模与绑定元素及字段数量相关，实际增长比例需要实测。
+3. **高扇出更新成本**：更新一个父记录中的单个绑定，仍需要重建并写入该父记录的 JSONB 数组，同时维护对应 GIN 索引；不会只更新数组中的一个独立物理元素。高扇出父记录还可能形成行锁竞争、TOAST / WAL 写放大和 MVCC 膨胀。
+4. **ANN 过滤成本**：GsIVFFLAT 的向量索引与 JSONB GIN 是不同访问路径。SQL 同时包含 JSONB 条件和向量距离排序，不代表优化器一定能在 ANN TopK 前完成 JSONB 过滤。必须通过 EXPLAIN / EXPLAIN ANALYZE 确认实际执行路径。
+5. **双索引维护成本**：父记录写入 GaussVector 和 OpenSearch 时，都需要携带完整绑定数组；增加一个绑定可能触发父记录级 JSONB 更新和 OpenSearch 父文档重写。
+
+GaussDB 集中式 V2.0-10.x 文档列出 JSONB GIN 的 jsonb_ops 与 jsonb_hash_ops 两种操作符类：前者支持 @>、?、?&、?|，后者仅支持 @>。当前 Enum 归属过滤主要使用 @>，因此两者都应纳入对比测试；最终采用哪一种，以目标数据库版本的执行计划、索引大小和写入开销为准，不能直接假定 jsonb_hash_ops 一定更快或更小。
+
+**OpenSearch Nested 的主要成本：**
+
+1. property_bindings 使用 nested 保证 object_type_id 与 property_id 在同一个绑定元素内匹配，避免普通扁平字段交叉组合造成误命中；
+2. OpenSearch 会将每个 Nested 元素作为独立的隐藏 Lucene 文档索引。若父记录数为 N、绑定总数为 M，Nested 相关 Lucene 文档规模约为 N + M，还需考虑其他内部文档及删除段合并；
+3. Nested 查询需要在子文档和父文档之间执行关联，绑定数量、过滤选择率、OR 条件组数都会影响查询成本；
+4. inner_hits 会额外检索匹配的 Nested 元素；若从 Nested _source 提取对象，可能需要解析父文档 Source。应分别测试关闭 inner_hits、仅返回命中绑定和返回父记录完整绑定列表的耗时；
+5. 对高扇出父记录，完整返回 property_bindings[] 会增加 Source 解析、网络传输、反序列化和下游 JSON 组装开销。
+
+#### 2.4.8.2 索引方案对照组
+
+性能测试必须保留可比较的基线，避免只测试最终方案而无法判断 JSONB 扁平化的收益和代价。
+
+| 编号 | 存储 / 索引方案 | 测试目的 | 定位 |
+|---|---|---|---|
+| G0 | GaussVector 仅建向量索引，不建 JSONB GIN | 获取无归属过滤及 JSONB 全表扫描基线 | 对照组 |
+| G1 | property_bindings 建 GIN jsonb_ops | 测量通用 JSONB GIN 的过滤能力、空间和写入成本 | 候选方案 |
+| G2 | property_bindings 建 GIN jsonb_hash_ops | 针对当前主要使用 @> 的场景，比较索引大小、过滤耗时和写入开销 | 优先对照 |
+| G3 | 派生 binding_pair_ids BIGINT[]，评估 GsDiskANN 向量标量混合索引 | 验证对象属性归属条件能否在向量索引内部完成过滤 | 可选优化方案 |
+| G4 | 独立绑定映射表 (value_key, object_type_id, property_id)，建立组合 B-tree 索引 | 对比 JSONB 方案与关系型归属索引的过滤性能、写入成本和存储开销 | 仅作性能参照，不改变当前主模型 |
+| O1 | OpenSearch nested property_bindings | 获取符合归属语义的标准 Nested 查询性能 | 主方案 |
+| O2 | O1 + inner_hits / 完整父级 _source | 分析命中绑定回传和完整绑定展开的额外成本 | 回传对照 |
+
+GaussDB 建议对照的 GIN 建索引语句如下，具体语法和操作符类以目标版本为准：
+
+~~~sql
+CREATE INDEX idx_enum_bindings_ops
+ON t_oag_enum_{ontology_id}
+USING GIN (property_bindings jsonb_ops);
+
+CREATE INDEX idx_enum_bindings_hash
+ON t_oag_enum_{ontology_id}
+USING GIN (property_bindings jsonb_hash_ops);
+~~~
+
+G3 中的 binding_pair_ids 是从 property_bindings[] 派生的过滤加速字段，不是新的归属事实源。每个 (object_type_id, property_id) 组合通过本体内稳定映射转换为唯一整数 ID；ObjectType-only / Property-only 查询先从本体元数据解析为对应的 pair ID 集合，再使用数组重叠过滤，不能将 object_type_ids[] 与 property_ids[] 分别过滤后做 AND，否则仍可能发生跨绑定误匹配。
+
+GaussDB 当前集中式 V2.0-10.x 的 GsDiskANN 混合索引文档说明，其支持向量字段与标量字段联合过滤，最多支持 2 个数组标量字段，数组元素个数建议不超过 128；查询条件只有满足索引支持的字段类型和操作符约束，才能在混合索引内过滤，否则可能退化为索引后过滤。因此 G3 必须验证目标版本、字段类型、数组长度分布和执行计划；B_max 明显超过建议范围时，不应把该方案作为默认路径。
+
+G4 只用于建立性能参照：它可以通过 (object_type_id, property_id) 组合索引快速定位 value_key，但会额外维护绑定行、增加写入和一致性管理成本。测试结果用于判断 JSONB 方案在当前数据规模下是否合适，不代表默认改为关系表。
+
+#### 2.4.8.3 测试数据规模与分布
+
+测试数据使用与生产一致的 1024 维向量、相同 Embedding 模型、相同字段长度范围和相同 normalized(value) 规则。测试数据需要同时包含均匀分布和高频值长尾分布，避免仅用均匀随机数据低估热点父记录的更新竞争。
+
+| 维度 | 建议测试档位 | 目的 |
+|---|---|---|
+| 唯一枚举值 N | 1 万、10 万、50 万、100 万、200 万 | 覆盖当前 GsIVFFLAT 适用规模范围及规模增长趋势 |
+| 平均绑定数 B_avg | 1、5、20、64、128 | 观察父记录绑定数组增长对写入、过滤和回传的影响 |
+| 高扇出压力档 | B_max = 128、256；另取生产实际最大值 | 识别长尾父记录的 JSONB、Nested 和数组过滤开销 |
+| 总绑定数 M | 由 N × B_avg 计算，并记录实际去重后的精确数量 | 评估 GIN 索引项与 Nested 子文档规模 |
+| 过滤选择率 F | 0.1%、1%、10%、50%、80% | 对比高选择性、低选择性归属过滤的执行计划 |
+| OR 条件组数 | 1、5、20 组对象属性条件 | 验证多组归属候选对查询耗时的影响 |
+| 查询 TopK | 10、20、50 | 观察候选数量与响应耗时 |
+| 数据分布 | 均匀分布、Zipf 长尾、少量高扇出热点值 | 验证热点值和绑定倾斜场景 |
+
+不要求对所有维度做全笛卡尔积。先以 N=10万 / 100万、B_avg=1 / 5 / 20 / 64 建立主矩阵，再对 N=200万 和 B_max=128 / 256 做容量压力测试。测试报告必须记录 N / M / B_avg / B_p95 / B_max / F，不能只报告总行数。
+
+#### 2.4.8.4 入库与索引构建性能测试
+
+**A. 全量构建测试**
+
+对比两种索引创建顺序：
+
+| 方案 | 执行顺序 | 重点观察 |
+|---|---|---|
+| A1：先建索引再 Bulk | 建表 → 创建 GIN / 向量索引 → 批量写入 | 索引持续维护对写入吞吐和 WAL 的影响 |
+| A2：先 Bulk 后建索引 | 建表 → 批量写入父记录 → 创建 GIN / GsIVFFLAT 索引 → OpenSearch Refresh / Segment Merge → 校验发布 | 全量导入吞吐与离线建索引时间 |
+
+全量构建必须拆分记录以下阶段耗时：
+
+~~~text
+T_full_build
+= T_source_read
++ T_validate_normalize
++ T_group_by_value_key
++ T_binding_merge_deduplicate
++ T_jsonb_serialize
++ T_embedding_unique_values
++ T_gauss_parent_write
++ T_gauss_gin_build
++ T_gauss_vector_index_build
++ T_opensearch_nested_bulk
++ T_opensearch_refresh_merge
++ T_verify_publish
+~~~
+
+关键约束和观测项：
+
+- Embedding 调用次数应与唯一值数 N 对应，而不是与来源行数 S 或绑定数 M 对应；同一个 value 的多个引用不得重复生成向量；
+- 记录 sourceRows/s、uniqueValues/s、bindingPairs/s，区分“来源行处理吞吐”和“最终唯一父记录写入吞吐”；
+- 分别记录 JSONB 聚合、数组去重排序、序列化、Gauss 父记录写入、GIN 构建、向量索引构建、OpenSearch Nested Bulk 的耗时；
+- 对比 G1 jsonb_ops 与 G2 jsonb_hash_ops 的索引构建耗时、索引尺寸、过滤查询性能和写入吞吐；
+- 对比 A1 与 A2 的总构建耗时及在线查询可用性；全量 Staging Generation 优先评估 A2，增量写入则必须测量已有索引的持续维护成本；
+- OpenSearch 同时记录父文档数、Nested 子文档数、_cat/indices 的 docs.count、索引大小、Segment 数和 Merge 耗时；父文档数应通过 _count 等父级文档口径统计，不能把 Nested 子文档计入唯一值数量；
+- 记录 Gauss 表大小、TOAST 大小（若使用）、GIN 索引大小、向量索引大小、WAL 增量、CPU、内存峰值、磁盘读写和锁等待。
+
+**B. 增量写入与更新测试**
+
+| 场景 | 操作 | 重点观察 |
+|---|---|---|
+| B1 | 新增一个此前不存在的 value_key，绑定数为 1 | 首次父记录插入、向量生成和索引写入耗时 |
+| B2 | 对已有父记录新增一个绑定 | JSONB 重组、GIN 增量维护、OpenSearch 父文档更新耗时 |
+| B3 | 对已有父记录删除一个绑定 | JSONB 重写、GIN 删除维护和 OpenSearch 更新耗时 |
+| B4 | 对高扇出父记录连续增加 / 删除绑定 | B_avg / B_max 对单次更新耗时和写放大的影响 |
+| B5 | 多线程同时更新同一个 value_key | 父记录行锁等待、冲突重试和最终绑定集合正确性 |
+| B6 | 多线程更新不同 value_key | 并发写入吞吐及连接池、GIN 写入竞争 |
+| B7 | 相同 Chunk 重放、重复 UPSERT / DELETE | 幂等性、重复绑定数和重复父记录数 |
+| B8 | 绑定名称变化但 ID 不变 | 是否只更新归属快照，是否错误触发 Embedding 重算 |
+
+增量性能需要额外统计：
+
+~~~text
+binding_upsert_duration
+binding_delete_duration
+parent_jsonb_rebuild_duration
+parent_row_lock_wait_duration
+gin_maintenance_duration
+opensearch_parent_reindex_duration
+embedding_recompute_count
+write_amplification_bytes
+retry_and_replay_count
+~~~
+
+特别验证：单个绑定变化时，父记录 JSONB 数组和 OpenSearch Nested 父文档都可能发生整体重写；只有公共向量输入发生变化时才重新 Embedding。需要将“绑定更新导致的存储写放大”和“向量重算次数”分开统计。
+
+#### 2.4.8.5 GaussVector JSONB 过滤与 Dense 检索性能测试
+
+**A. JSONB GIN 过滤测试**
+
+针对以下条件分别执行 SQL：
+
+~~~sql
+-- 仅按 ObjectType ID 过滤
+SELECT value_key
+FROM t_oag_enum_{ontology_id}
+WHERE property_bindings @> '[{"object_type_id":"ot_device"}]'::jsonb;
+
+-- 仅按 Property ID 过滤
+SELECT value_key
+FROM t_oag_enum_{ontology_id}
+WHERE property_bindings @> '[{"property_id":"p_brand"}]'::jsonb;
+
+-- ObjectType ID + Property ID 在同一个绑定元素内联合过滤
+SELECT value_key
+FROM t_oag_enum_{ontology_id}
+WHERE property_bindings @>
+      '[{"object_type_id":"ot_device","property_id":"p_brand"}]'::jsonb;
+~~~
+
+每组查询分别在 G0、G1、G2 下执行，记录：
+
+- EXPLAIN ANALYZE 中是否实际使用 GIN / Bitmap Index Scan；
+- 估算行数与实际行数偏差；
+- 扫描父记录数、过滤前后行数、Heap Fetch / Buffer 命中情况；
+- 查询 P50 / P95 / P99、CPU、逻辑读和物理读；
+- GIN 索引大小、索引构建时间、插入 / 更新 / 删除吞吐；
+- 不同 F、不同 B_avg / B_max、不同 OR 条件组数下的性能变化。
+
+选择率较低时应验证 GIN 能否有效减少父记录扫描；选择率较高时，优化器可能选择顺序扫描，不应机械要求所有查询都必须走 GIN。需要记录实际执行计划，并以总耗时和资源消耗判断优劣。
+
+**B. Dense 过滤检索对照**
+
+至少比较以下四条路径：
+
+| 编号 | 检索路径 | 作用 |
+|---|---|---|
+| V1 | GsIVFFLAT 全局 ANN，不带绑定过滤 | 获取纯 Dense 基线 |
+| V2 | GsIVFFLAT 查询附加 JSONB @> 过滤 | 验证目标版本是否能在 ANN 召回过程中有效下推 JSONB 过滤 |
+| V3 | GIN 先筛选合格 value_key，再对候选集合按 COSINE 距离精确排序 | 获取过滤范围内的准确 TopK 基线，并评估两阶段检索成本 |
+| V4 | 派生 binding_pair_ids BIGINT[] + GsDiskANN 混合索引 | 验证标量数组过滤与向量检索能否在同一混合索引内完成 |
+
+V2 必须通过执行计划确认过滤实际发生的位置。如果 JSONB 过滤在 ANN TopK 之后才执行，则会产生候选不足；不能因为最终 SQL 带有 WHERE property_bindings @> ... 就认为已实现 ANN 前置过滤。
+
+V3 作为过滤范围内的精确排序基准，先用 GIN 得到合格父记录集合，再对这些记录执行 COSINE 排序并取 TopK。若过滤后候选集合很大，需要重点评估精确排序的 CPU 和耗时。
+
+V4 的 pair ID 必须由 (object_type_id, property_id) 整体映射而来，不能使用两个独立数组做交叉过滤。当前 GaussDB GsDiskANN 混合索引对数组标量字段数量和数组元素个数存在约束，必须按目标版本验证；高扇出数组超过建议规模时，应回退到 GIN 预过滤或 G4 绑定映射表路径。
+
+每条路径均需要计算：
+
+~~~text
+FilteredRecall@K
+= ANN 返回 TopK 与过滤范围内精确 TopK 的交集数量
+  / min(K, 过滤范围内可用唯一值数量)
+
+FilteredTopKFillRate
+= 实际返回的唯一 value_key 数量
+  / min(K, 过滤范围内可用唯一值数量)
+
+UniqueParentHitRate
+= 去重后的 value_key 数量 / 原始命中数量
+~~~
+
+在过滤范围内可用唯一值数量不少于 K 时，目标 FilteredTopKFillRate 应达到 95% 以上；FilteredRecall@K 建议以 95% 作为初始调优目标，最终结合延迟预算、gsivfflat_probes / GsDiskANN 参数和业务准确率要求确定。所有 Recall 指标均以过滤范围内的精确 COSINE TopK 作为 Ground Truth，不能以全局 TopK 作为对照。
+
+#### 2.4.8.6 OpenSearch Nested 索引与检索性能测试
+
+**A. Nested 索引写入与容量**
+
+- 按相同的 N / M / B_avg / B_p95 / B_max 写入 O1；
+- 记录 Bulk 吞吐、Bulk P95、Refresh 耗时、Segment Merge 耗时、索引大小、CPU、Heap、磁盘 IO 和拒绝 / 重试次数；
+- 统计父文档数和 Nested 隐藏子文档数，确认 Nested 子文档规模随 M 增长；
+- 对高扇出父文档观察单文档大小、Nested 对象数量和写入失败情况；
+- 检查目标集群的 index.mapping.nested_objects.limit 等限制，不能仅通过提高限制掩盖单父文档过大的数据模型问题。
+
+**B. Nested 查询对照**
+
+| 场景 | 查询方式 | 对比重点 |
+|---|---|---|
+| OQ1 | 仅父级 value / display / synonyms 关键词查询 | 无归属过滤基线 |
+| OQ2 | Nested 内仅过滤 object_type_id | ObjectType 单条件过滤 |
+| OQ3 | Nested 内仅过滤 property_id | Property 单条件过滤 |
+| OQ4 | 同一个 Nested bool.filter 同时过滤 ObjectType ID 和 Property ID | 精确对象属性归属过滤 |
+| OQ5 | 多组 Nested 条件 OR | 1 / 5 / 20 组过滤条件的成本 |
+| OQ6 | OQ4 不带 inner_hits | 仅返回父记录的检索成本 |
+| OQ7 | OQ4 带 inner_hits | 返回命中绑定证据的额外成本 |
+| OQ8 | 命中后读取完整父级 _source.property_bindings | 完整绑定回传、Source 解析和响应体大小成本 |
+
+每个场景分别测试 B_avg、B_max 和过滤选择率。Nested 查询的准确性必须验证 ObjectType ID 与 Property ID 来自同一个绑定元素；不得使用普通 object 或两个独立字段数组的 AND 查询作为准确性基线。
+
+inner_hits 只用于本次命中的绑定证据，不作为完整绑定列表的默认回传方式。Value-only 查询需要返回完整归属时，单独测量父级 _source.property_bindings 的读取和传输成本；有明确绑定过滤时，优先只回传匹配绑定，避免将高扇出父记录的全部绑定无差别返回。
+
+#### 2.4.8.7 端到端压测组合与执行方法
+
+**在线检索组合：**
+
+~~~text
+Value-only:
+  Dense ANN + Keyword/Fuzzy + RRF
+
+Value + ObjectType:
+  JSONB / Nested ObjectType Filter
+  + Dense ANN + Keyword/Fuzzy + RRF
+
+Value + Property:
+  JSONB / Nested Property Filter
+  + Dense ANN + Keyword/Fuzzy + RRF
+
+Value + ObjectType + Property:
+  同一绑定元素内的双 ID 过滤
+  + Dense ANN + Keyword/Fuzzy + RRF
+
+Value + 多组 ObjectType/Property:
+  组内 AND、组间 OR
+  + Dense ANN + Keyword/Fuzzy + RRF
+~~~
+
+并发档位建议为 1、5、10、20、50；分别执行冷缓存和预热缓存测试。每个场景先预热 5 分钟，再持续采样 20 分钟，至少重复 3 轮；记录 QPS、P50 / P95 / P99、错误率和超时率。压测应分为三组：
+
+1. **纯查询压测**：不运行 Bulk Import，测量各存储方案的独立查询能力；
+2. **混合负载压测**：在线检索与全量 / 增量导入并行运行，验证在线优先级、连接池隔离和 Backpressure 是否生效；
+3. **高扇出专项压测**：固定 N，逐步增加 B_avg / B_max，观察 JSONB、GIN、Nested、回传响应体的退化拐点。
+
+每轮测试固定数据库规格、GaussDB / GaussVector 版本、OpenSearch 版本、分片与副本数、向量维度、Embedding 模型、Bulk 参数和索引参数。记录测试前后的索引状态；GsIVFFLAT / GsDiskANN 的参数和索引健康状态必须纳入报告，不能只报告 SQL 执行时间。
+
+#### 2.4.8.8 性能指标与验收标准
+
+**入库与容量指标：**
+
+~~~text
+sourceRows/s
+uniqueValues/s
+bindingPairs/s
+jsonbMergeRows/s
+jsonbSerializeDuration
+gaussParentWriteDuration
+ginIndexBuildDuration
+ginIndexSizeBytes
+vectorIndexBuildDuration
+opensearchNestedBulkDuration
+opensearchParentDocs
+opensearchNestedDocs
+opensearchIndexSizeBytes
+parentRowUpdateDuration
+parentRowLockWaitDuration
+writeAmplificationBytes
+embeddingCallsPerUniqueValue
+heap / direct-memory peak
+CPU / memory / disk IO / WAL
+~~~
+
+**在线检索指标：**
+
+~~~text
+jsonbFilterDuration
+jsonbFilterSelectivity
+ginIndexHitRatio
+denseRecallDuration
+filteredRecallAtK
+filteredTopKFillRate
+uniqueParentHitRate
+nestedQueryDuration
+innerHitsDuration
+parentSourceFetchDuration
+bindingExpansionDuration
+responsePayloadBytes
+rrfDuration
+endToEndEnumRecallDuration
+P50 / P95 / P99
+QPS / timeoutRate / errorRate
+~~~
+
+**正确性验收：**
+
+- 同一本体同一规范 value 在 GaussVector 只有一条父记录、一个向量，在 OpenSearch 只有一个父文档；
+- 每个父记录的绑定集合与源数据按 (object_type_id, property_id) 去重后的集合完全一致，绑定丢失率和重复率均为 0；
+- 双 ID 过滤不存在跨绑定交叉匹配，错误对象属性组合的误命中率为 0；
+- defaultDataValue 在父记录级保持一致，不因绑定更新而出现不同编码；
+- Dense / Lexical 两个通道按 value_key 对齐，唯一父记录 TopK 不受绑定数量放大；
+- 增量重放、并发 UPSERT / DELETE 后，父记录、绑定集合和两端索引最终一致。
+
+**性能验收：**
+
+1. 对低选择率的 JSONB 归属查询，验证 GIN 是否被执行计划采用，并与无 GIN 基线比较；高选择率查询允许优化器选择顺序扫描；
+2. 对带过滤 Dense 检索，以过滤范围内精确 COSINE TopK 为 Ground Truth，初始要求 FilteredTopKFillRate >= 95%、FilteredRecall@K >= 95%；当可用唯一值不足 K 时按实际可用数量计算；
+3. OpenSearch Nested 查询必须在准确性不下降的前提下，记录不同绑定规模下的 P95 / P99 和索引容量变化；
+4. 全量构建、增量绑定更新和在线检索分别给出吞吐、延迟、资源和索引空间报告；混合负载下不得因 Bulk Import 挤占在线资源而违反项目已约定的在线服务目标；
+5. 绝对耗时阈值结合目标环境规格和在线服务预算确定，不用单机测试值替代生产 SLA。
+
+**方案决策规则：**
+
+| 测试结果 | 建议决策 |
+|---|---|
+| GIN 可有效过滤，索引空间和写入开销可接受 | 保持 JSONB 父记录 + GIN 方案 |
+| 查询只使用 @>，jsonb_hash_ops 在目标版本上空间 / 查询 / 写入综合更优 | 选择 jsonb_hash_ops；若还需 ?、?&、?|，选择支持这些操作符的 jsonb_ops |
+| GsIVFFLAT + JSONB 过滤不能保证过滤范围内 TopK | 使用 GIN 预过滤 + 精确 COSINE 排序；必要时评估 GsDiskANN 混合索引 |
+| binding_pair_ids 的数组长度符合目标版本约束，且 GsDiskANN 混合过滤显著改善延迟 | 将其作为派生过滤加速字段，不替代 JSONB 归属事实源 |
+| 高扇出下 JSONB GIN 写放大或父记录锁竞争明显 | 对比 G4 绑定映射表，评估是否需要独立归属索引 |
+| OpenSearch Nested 查询或完整绑定回传成为瓶颈 | 优先减少无必要的 inner_hits / Source 回传；再评估父级 binding_pair_keys 等冗余精确过滤字段或独立绑定查询，不破坏 Nested 的归属正确性 |
+
+本节测试完成后，输出一份对照报告，至少包含：数据规模、索引方案、执行计划、索引大小、全量构建耗时、增量写入吞吐、各过滤选择率下的 P50 / P95 / P99、Filtered Recall@K、Filtered TopK Fill Rate、资源消耗和最终方案选择。未完成目标版本验证和实测前，G1 / G2 / G3 均属于候选索引策略，不将某一种操作符类或 ANN 过滤路径写成已验证的性能结论。
+
+实现约束参考：[GaussDB JSONB 操作符与 GIN 操作符类](https://support.huaweicloud.com/intl/zh-cn/centralized-ref-v10-gaussdb/gaussdb-38-0052.html)、[GaussDB CREATE INDEX 与 GIN 支持](https://support.huaweicloud.com/intl/zh-cn/centralized-ref-v10-gaussdb/gaussdb-38-0258.html)、[GaussDB GsIVFFLAT](https://support.huaweicloud.com/intl/zh-cn/centralized-vector-devg-v10-gaussdb/gaussdb-80-0007.html)、[GaussDB GsDiskANN 向量标量混合索引](https://support.huaweicloud.com/intl/zh-cn/centralized-vector-devg-v10-gaussdb/gaussdb-80-0012.html)、[OpenSearch Nested 字段](https://docs.opensearch.org/latest/field-types/nested/) 和 [OpenSearch Inner Hits](https://docs.opensearch.org/latest/search-plugins/searching-data/inner-hits/)。
+
 ## 2.5 实例元素索引：Instance Value
 
 Instance 索引保存去重后的真实业务列值及其内嵌同义词，不保存整行业务数据。
@@ -4034,6 +4399,19 @@ endToEndRows/s
 P95 chunk latency
 retry rate
 heap/direct-memory peak
+
+enumSourceRows/s
+enumUniqueValues/s
+enumBindingPairs/s
+enumJsonbMergeDuration
+enumJsonbSerializeDuration
+enumGinIndexBuildDuration
+enumGinIndexSizeBytes
+enumParentUpdateDuration
+enumParentRowLockWaitDuration
+enumNestedParentDocs
+enumNestedChildDocs
+enumNestedIndexSizeBytes
 ```
 
 容量验收：Software 档验证日常构建体验，SEC 档验证百万级可恢复 Bulk、反压和故障恢复能力。
@@ -7598,6 +7976,22 @@ endToEndRows/s
 writer queue depth
 retry rate
 heap / direct-memory peak
+
+enum_source_rows
+enum_unique_values
+enum_binding_pairs
+enum_avg_bindings_per_value
+enum_jsonb_merge_duration
+enum_jsonb_serialize_duration
+enum_parent_write_duration
+enum_parent_row_lock_wait_duration
+enum_gin_index_build_duration
+enum_gin_index_size_bytes
+enum_vector_index_build_duration
+enum_nested_parent_docs
+enum_nested_child_docs
+enum_nested_index_size_bytes
+enum_embedding_calls_per_unique_value
 ```
 
 ### 7.4.3 混合召回与 RRF 指标
@@ -7613,6 +8007,18 @@ oag_rrf_duration{fusionProfile}
 oag_rrf_candidate_total{fusionProfile}
 oag_rrf_output_total{fusionProfile}
 oag_rrf_channel_contribution{fusionProfile,channel}
+
+oag_enum_jsonb_filter_duration
+oag_enum_jsonb_filter_selectivity
+oag_enum_gin_index_hit_total
+oag_enum_dense_filtered_recall_at_k
+oag_enum_filtered_topk_fill_rate
+oag_enum_unique_parent_hit_rate
+oag_enum_nested_query_duration
+oag_enum_inner_hits_duration
+oag_enum_parent_source_fetch_duration
+oag_enum_binding_expansion_duration
+oag_enum_response_payload_bytes
 ```
 
 必须能区分：
@@ -7732,6 +8138,11 @@ Property Recall@1/3/10
 OntologyDefinition MRR / NDCG
 
 Enum Value Recall@1/3/10
+Enum Filtered Recall@K
+Enum Filtered TopK Fill Rate
+Enum Unique Parent Recall@K
+Binding Pair Precision
+Binding Expansion Completeness
 Instance Value Recall@1/3/10
 Value → Property Accuracy
 Value → ObjectType Accuracy
