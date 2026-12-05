@@ -2489,12 +2489,23 @@ V2 的 `scope` 结构：
 | `scope.propertyId` | String | 是 | Property.id，确定性归属 ID |
 | `scope.propertyName` | String | 是 | 当前 ontology generation 下的 Property.name 快照 |
 
+JSON 字段与 V1 CSV 字段对应关系：
+
+| V2 notice 字段 | V1 CSV 字段 |
+|---|---|
+| `scope.objectTypeId` | `object_type_id` |
+| `scope.objectTypeName` | `object_type_name` |
+| `scope.propertyId` | `property_id` |
+| `scope.propertyName` | `property_name` |
+| `op` | `op` |
+
 兼容约束：
 
 - `scope` 和 `op` 对接口 DTO 均为可选字段，以兼容已有调用方。
 - 两者均未提供时，按 V1 逐行 CSV 解析。
 - `scope` 四个字段完整且 `op` 合法时，按 V2 文件级元数据解析。
 - 只提供其中一部分、字段为空或 `scope` 与 `op` 不成对时，任务失败；禁止自动回退到另一种格式。
+
 ##### notice 对应 CSV 文件结构与双模式兼容规则
 
 `index-data/notice` 继续使用现有 `IndexFileImportRequest` 和 `files[]`，不新增接口、不改变既有必填字段。文件级 `scope/op` 是 `MinioCsvFile` 的可选扩展字段，用于降低实例值 CSV 的重复元数据。
@@ -3740,7 +3751,7 @@ S3Configuration.builder()
 
 同一个 `index-data/notice` Task 内的所有 `files[]` 必须使用同一个 Bucket；`FILE_LIST` 继续只保存 objectKey 列表，Bucket 统一保存在任务级 `BUCKET_NAME`。完整的文件描述（包括可选 `scope/op`）另存于 `FILE_MANIFEST`，供后台解析、重试和 Checkpoint 恢复使用。如果调用方需要跨 Bucket 导入，应拆成多个 Task，避免任务持久化和重试语义出现歧义。
 
-任务执行期间 OAG 将 `FILE_LIST` 视为不可变输入快照：
+任务执行期间 OAG 将 `FILE_MANIFEST` 和 `FILE_LIST` 视为不可变输入快照：
 
 ```text
 index-data/notice.files[]
@@ -3802,7 +3813,13 @@ InterpretationIdentity
   = dataType + parserMode + scope + op
 
 FileDescriptorIdentity
-  = ContentIdentity + InterpretationIdentity
+  = ContentIdentity + fileFormat + encoding + hasHeader + rowCount + InterpretationIdentity
+
+fileDescriptorHash
+  = SHA-256(canonicalJSON(FileDescriptorIdentity))
+
+FILE_MANIFEST_HASH
+  = SHA-256(canonicalJSON(dataType + importMode + files[].fileDescriptorHash))
 ```
 
 其中：
@@ -3993,6 +4010,8 @@ CREATE TABLE T_OAG_INDEX_TASK
     BUCKET_NAME           VARCHAR(256),
     OBJECT_PREFIX         VARCHAR(1024),
     FILE_LIST             TEXT,
+    FILE_MANIFEST         TEXT,
+    FILE_MANIFEST_HASH    VARCHAR(64),
     ERR_FILE_LIST         TEXT,
     FILE_RETENTION_UNTIL  TIMESTAMP,
     CHECKPOINT            TEXT, -- TEXT JSON Checkpoint
@@ -4018,7 +4037,7 @@ CREATE INDEX IDX_T_OAG_INDEX_TASK_RETENTION
 ON T_OAG_INDEX_TASK (FILE_RETENTION_UNTIL);
 ```
 
-如果现网已经存在精简版 `T_OAG_INDEX_TASK`，通过数据库升级脚本增加 `FILE_LIST / ERR_FILE_LIST / FILE_RETENTION_UNTIL / ERROR_CODE_LIST` 等字段并调整幂等索引，不新建第二张任务主表。
+如果现网已经存在精简版 `T_OAG_INDEX_TASK`，通过数据库升级脚本增加 `FILE_LIST / FILE_MANIFEST / FILE_MANIFEST_HASH / ERR_FILE_LIST / FILE_RETENTION_UNTIL / ERROR_CODE_LIST` 等字段并调整幂等索引，不新建第二张任务主表。
 
 
 ### 3.5.2 状态机与事实来源
@@ -4038,7 +4057,7 @@ STATUS=0, STAGE=CREATED
 HTTP 202
 ```
 
-如果任务记录写 GaussDB 失败，不返回“已接受”，也不开始索引执行。后台持续更新 `STAGE / TOTAL_COUNT / SUCCESS_COUNT / FAILED_COUNT / SKIPPED_COUNT / FILE_LIST / ERR_FILE_LIST / ERROR_CODE_LIST / CHECKPOINT / UPDATE_TIME`。
+如果任务记录写 GaussDB 失败，不返回“已接受”，也不开始索引执行。后台持续更新 `STAGE / TOTAL_COUNT / SUCCESS_COUNT / FAILED_COUNT / SKIPPED_COUNT / FILE_LIST / FILE_MANIFEST / FILE_MANIFEST_HASH / ERR_FILE_LIST / ERROR_CODE_LIST / CHECKPOINT / UPDATE_TIME`。
 
 终态：
 
