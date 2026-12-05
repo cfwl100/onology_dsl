@@ -836,7 +836,7 @@ GaussVector 每个 enum_identity = (enum_type_id, enum_value_id) 只保存一行
 - property_bindings 必须映射为 nested；
 - enum_type_id、enum_value_id 使用 keyword；
 - enum_type_name 使用 keyword + text 多字段；enum_type_display_*、enum_type_description_* 使用 text；
-- _id 使用 enum_type_id 与 enum_value_id 的无歧义可逆组合编码；共享索引时还需包含 tenant_id、ontology_id；
+- _id 使用 base64url(UTF8(enum_type_id)) + "." + base64url(UTF8(enum_value_id)) 的无歧义可逆组合编码；共享索引时还需包含 tenant_id、ontology_id；
 - defaultDataValue 是父级 keyword 字段；
 - value、EnumValue 描述、公共显示名和同义词使用 §2.4.3 定义的全文映射。
 
@@ -877,7 +877,7 @@ enum_identity = (tenant_id, ontology_id, enum_type_id, enum_value_id)
 PRIMARY KEY (enum_type_id, enum_value_id)
 ~~~
 
-若未来跨租户、跨本体共用物理表，唯一键扩展为 (tenant_id, ontology_id, enum_type_id, enum_value_id)。OpenSearch 若按 ontology / tenant 独立建索引，_id 使用 enum_type_id 与 enum_value_id 的无歧义可逆组合编码；共享索引时将 tenant_id、ontology_id 一并纳入 _id。Dense、Lexical、RRF 和增量更新均以 (enum_type_id, enum_value_id) 为身份。
+若未来跨租户、跨本体共用物理表，唯一键扩展为 (tenant_id, ontology_id, enum_type_id, enum_value_id)。OpenSearch 若按 ontology / tenant 独立建索引，_id 使用 base64url(UTF8(enum_type_id)) + "." + base64url(UTF8(enum_value_id))；共享索引时将 tenant_id、ontology_id 也按相同方式编码进 _id。Dense、Lexical、RRF 和增量更新均以 (enum_type_id, enum_value_id) 为身份。
 
 | 粒度 | 唯一标识 | 用途 |
 |---|---|---|
@@ -1123,7 +1123,8 @@ LIMIT :topK;
 
 ~~~sql
 SELECT
-    enum_identity,
+    enum_type_id,
+    enum_value_id,
     value,
     defaultDataValue,
     property_bindings,
@@ -1323,19 +1324,19 @@ flowchart TD
   "enumTypeName": "AccountClassEnum",
   "enumValueId": "dtmi.65313863.enumVal.6565396434663637.1",
   "canonicalValue": "Normal account",
-  "defaultDataValue": "0",
+  "defaultDataValue": "1",
   "matchedBindings": [
     {
-      "objectTypeId": "ot_device",
-      "objectTypeName": "Device",
-      "propertyId": "p_brand",
-      "propertyName": "brand"
+      "objectTypeId": "ot_account",
+      "objectTypeName": "Account",
+      "propertyId": "p_account_class",
+      "propertyName": "accountClass"
     },
     {
-      "objectTypeId": "ot_site",
-      "objectTypeName": "Site",
-      "propertyId": "p_supplier",
-      "propertyName": "supplier"
+      "objectTypeId": "ot_customer",
+      "objectTypeName": "Customer",
+      "propertyId": "p_account_class",
+      "propertyName": "accountClass"
     }
   ]
 }
@@ -1347,7 +1348,7 @@ flowchart TD
 - defaultDataValue 是该枚举值对应的数据库原始值，所有引用该 value 的对象属性共享同一个编码；
 - matchedBindings[] 只返回对象属性 ID/name，不重复携带 defaultDataValue；
 - Normalizer 展开为 Property 级 Enum SearchHit 时，可以将父记录 defaultDataValue 复制到每个 SearchHit，供后续 ValueLink 使用；该复制只是检索结果投影，不代表它存储在绑定元素中；
-- 同一规范 value 的不同来源行若出现不同 defaultDataValue，视为数据一致性冲突，阻止该值写入或阻止新 Generation 发布，不允许按属性分别存码；
+- 同一 enum_identity 的不同来源行若出现不同 defaultDataValue，视为数据一致性冲突，阻止该值写入或阻止新 Generation 发布，不允许按属性分别存码；
 - 对一个值的所有引用进行展开时，返回所有合法绑定；若绑定数超过接口响应保护阈值，应采用分页/分批回传或显式标记，不得静默按 TopK 截断绑定列表；
 - Value-only 查询可能返回同一 canonicalValue 对应的多个 EnumType / Property 候选，这是合法结果；不同 enum_identity 不应因 value 文本相同而合并。
 
@@ -1362,8 +1363,9 @@ flowchart TD
 | ObjectType ID 过滤 | value=华为, object_type_id=ot_device | 返回 Device 下引用“华为”的所有属性绑定 |
 | 双 ID 精确过滤 | value=华为, object_type_id=ot_device, property_id=p_brand | 只返回 Device.brand；defaultDataValue 从父记录返回 |
 | 编码过滤 | value=华为, defaultDataValue=0 | 在“华为”的语义检索候选中，只保留父级编码为 "0" 的唯一枚举值记录，再按需展开绑定 |
-| TopK 去重 | “华为”被 10 个 Property 引用，topK=3 | “华为”只占 1 个父记录 TopK 名额，10 个引用均可从绑定列表展开 |
-| 编码一致性冲突 | 同一规范 value 的来源行出现不同 defaultDataValue | 作为数据冲突阻止该值写入/新 Generation 发布；不允许在不同绑定内保存不同编码 |
+| TopK 去重 | 同一 enum_identity 的“华为”被 10 个 Property 引用，topK=3 | “华为”只占 1 个父记录 TopK 名额，10 个引用均可从绑定列表展开 |
+| 跨类型同名值 | AccountClassEnum 与 AccountStatusEnum 都存在 value=Normal account | 保留两个 enum_identity、两条父记录和两份向量，不跨类型合并 |
+| 编码一致性冲突 | 同一 enum_identity 的来源行出现不同 defaultDataValue | 作为数据冲突阻止该值写入/新 Generation 发布；不允许在不同绑定内保存不同编码 |
 | 错误组合 | ot_device + p_supplier，但该绑定不存在 | 返回无匹配绑定，不允许用其他对象的 p_supplier 误匹配 |
 | 绑定删除 | 删除 Device.brand 引用，但 Site.supplier 仍引用“华为” | 父记录、向量和 defaultDataValue 保留，只删除对应绑定 |
 | 最后引用删除 | 删除“华为”的最后一个对象属性引用 | 同时删除 GaussVector 父记录和 OpenSearch 父文档 |
@@ -1371,7 +1373,7 @@ flowchart TD
 验收时除 Recall@K 外，必须增加：
 
 ~~~text
-UniqueValueRecall@K
+UniqueEnumValueRecall@K
 UniqueParentRows / UniqueOpenSearchDocs
 BindingExpansionCompleteness
 BindingPairPrecision
@@ -1381,7 +1383,7 @@ FilteredTopK Fill Rate
 DuplicateParentHitRate
 ~~~
 
-其中 FilteredTopK Fill Rate 用于验证带归属过滤时能否在过滤范围内返回足量唯一值；BindingExpansionCompleteness 用于验证父记录召回后是否完整带回全部合法对象属性引用；Parent-level defaultDataValue Consistency 用于验证同一规范值的所有来源行与两端索引中的父级编码一致。
+其中 FilteredTopK Fill Rate 用于验证带归属过滤时能否在过滤范围内返回足量唯一值；BindingExpansionCompleteness 用于验证父记录召回后是否完整带回全部合法对象属性引用；Parent-level defaultDataValue Consistency 用于验证同一 enum_identity 的所有来源行与两端索引中的父级编码一致。
 
 
 ### 2.4.8 JSONB 绑定存储与 EnumType 过滤的性能分析和测试方案
@@ -1446,7 +1448,7 @@ ON t_oag_enum_{ontology_id}
 USING GIN (property_bindings jsonb_hash_ops);
 ~~~
 
-复合主键 (enum_type_id, enum_value_id) 作为类型前缀过滤基线；若执行计划未利用该索引，再单独评估 enum_type_id B-tree，避免冗余索引。G3 的 pair ID 必须由 (object_type_id, property_id) 整体映射，不得拆成两个独立数组交叉过滤；EnumType 仍使用父级 enum_type_id 条件。GsDiskANN 对数组标量字段数量、元素数量和操作符的限制必须在目标版本实测。G4 仅作为性能参照，不代表默认改为关系表。
+复合主键 (enum_type_id, enum_value_id) 作为类型前缀过滤基线；若执行计划未利用该索引，再单独评估 enum_type_id B-tree，避免冗余索引。G3 的 pair ID 必须由 (object_type_id, property_id) 整体映射，不得拆成两个独立数组交叉过滤；EnumType 仍使用父级 enum_type_id 条件。GsDiskANN 对数组标量字段数量、元素数量和操作符的限制必须在目标版本实测。G4 仅作为性能参照：绑定行唯一约束可使用 (enum_type_id, enum_value_id, object_type_id, property_id)，反向按绑定定位父记录还需建立以 (object_type_id, property_id) 为前缀、后接 enum_type_id / enum_value_id 的查询索引；不代表默认改为关系表。
 
 #### 2.4.8.3 测试数据规模与分布
 
