@@ -1,7 +1,7 @@
 
 ---
 
-> 版本：V6.8  
+> 版本：V6.9  
 > 日期：2026-12-05  
 > 文档定位：OAG 本体语义索引管理、混合语义检索、本体对象投影与子图构建的正式设计规范。  
 > 设计范围：覆盖索引模型与构建、OAC/MinIO 数据接入、Entity Extraction / Entity Linking、Lexical + Dense 混合召回、Weighted RRF、LLM 精排、PathProbePlan、nGQL/图算法执行以及最终结果返回。
@@ -2477,8 +2477,8 @@ POST
 | `rowCount` | Integer(int64) | 否 | - | `minimum: 0` | 预期数据行数，不含 Header；OAG 用于校验/观测 |
 | `size` | Integer(int64) | 否 | - | `minimum: 0` | 预期文件字节数；OAG 可通过 `headObject` 二次校验 |
 | `sha256` | String | 是 | - | `pattern: ^[A-Fa-f0-9]{64}$` | CSV 原始字节流 SHA-256，只校验文件内容 |
-| `scope` | Object | 条件必选 | - | 四个子字段全部必填 | V2 文件级对象属性归属；仅用于 `dataType=INSTANCE_VALUE` |
-| `op` | String | 条件必选 | - | `enum: [UPSERT, DELETE]` | V2 文件级操作，作用于该文件全部数据行 |
+| `scope` | Object | 条件必选 | - | 四个子字段全部必填 | V2 文件级对象属性归属；适用于 `METADATA_ENUM / INSTANCE_VALUE` |
+| `op` | String | 条件必选 | - | `enum: [UPSERT, DELETE]` | V2 文件级操作，作用于该文件全部数据行；V1 仍从 CSV 行内读取 |
 
 V2 的 `scope` 结构：
 
@@ -2508,57 +2508,146 @@ JSON 字段与 V1 CSV 字段对应关系：
 
 ##### notice 对应 CSV 文件结构与双模式兼容规则
 
-`index-data/notice` 继续使用现有 `IndexFileImportRequest` 和 `files[]`，不新增接口、不改变既有必填字段。文件级 `scope/op` 是 `MinioCsvFile` 的可选扩展字段，用于降低实例值 CSV 的重复元数据。
+`index-data/notice` 继续使用现有 `IndexFileImportRequest` 和 `files[]`，不新增接口、不改变既有必填字段。文件级 `scope/op` 是 `MinioCsvFile` 的可选扩展字段，统一适用于 `METADATA_ENUM` 和 `INSTANCE_VALUE`。
 
-`dataType` 仍决定数据类别；对于 `INSTANCE_VALUE`，OAG 根据每个文件的 `scope/op` 是否完整，选择 V1 或 V2 解析模式：
+`dataType` 仍决定数据类别；对于两种数据类型，OAG 均根据每个文件的 `scope/op` 是否完整，选择 V1 或 V2 解析模式：
 
-| 解析模式 | `files[].scope` | `files[].op` | CSV Header | 解析方式 |
-|---|---|---|---|---|
-| V1：逐行元数据（兼容模式） | 不提供 | 不提供 | `property_id,property_name,object_type_id,object_type_name,value,synonyms,op` | 每行解析归属字段、value、synonyms、op |
-| V2：文件级元数据（新增模式） | 四个字段全部提供 | 提供合法值 | `value` | 文件级读取 scope/op，每行只解析 value |
+| 数据类型 | 解析模式 | `files[].scope` | `files[].op` | CSV Header | 解析方式 |
+|---|---|---|---|---|---|
+| `METADATA_ENUM` | V1：逐行元数据（兼容模式） | 不提供 | 不提供 | `property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op` | 每行解析归属字段、枚举语义字段和 op |
+| `METADATA_ENUM` | V2：文件级元数据（新增模式） | 四个字段全部提供 | 提供合法值 | `value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue` | 文件级读取 scope/op；每行解析枚举值及其业务语义字段 |
+| `INSTANCE_VALUE` | V1：逐行元数据（兼容模式） | 不提供 | 不提供 | `property_id,property_name,object_type_id,object_type_name,value,synonyms,op` | 每行解析归属字段、value、synonyms、op |
+| `INSTANCE_VALUE` | V2：文件级元数据（新增模式） | 四个字段全部提供 | 提供合法值 | `value` | 文件级读取 scope/op，每行只解析 value |
 
-V2 仅用于 `dataType=INSTANCE_VALUE`。`METADATA_ENUM` 保持原有逐行 CSV 协议，因为其每行还承载 display、description、synonyms、defaultDataValue 等枚举值语义；`METADATA_ENUM` 不接受文件级 `scope/op`。
+V2 统一采用文件级 `scope/op`，但 CSV 行内容按数据类型区分：
+
+- `INSTANCE_VALUE`：每行只保留 `value`，因为实例值不承载枚举描述信息。
+- `METADATA_ENUM`：每行继续保留 `value/display/description/synonyms/defaultDataValue`，这些字段属于枚举值自身的语义信息，不能移到文件级，也不能删除；只将重复的对象属性归属字段和操作字段移出 CSV。
 
 同一个 notice 请求内必须满足：
 
 1. 所有 `files[]` 的 `dataType` 相同，且仍只允许一个 MinIO Bucket；
-2. `METADATA_ENUM` 的所有文件使用原有 V1 Header；
-3. `INSTANCE_VALUE` 的每个文件独立选择 V1 或 V2；迁移期允许同一个请求中同时存在 V1 和 V2 文件；
-4. 每个文件必须严格匹配自身解析模式对应的 Header，不允许按列名猜测、自动补列或忽略不匹配字段；
-5. 单个 V2 文件只允许承载一个 `(objectTypeId, propertyId)`，大文件可按相同 scope/op 拆成多个分片文件；
-6. `scope` 或 `op` 部分提供时直接报错，不得按 V1 解析。
+2. `METADATA_ENUM` 和 `INSTANCE_VALUE` 均支持 V1/V2；迁移期允许同一请求内不同文件分别使用 V1 或 V2；
+3. 每个文件必须严格匹配自身解析模式及 `dataType` 对应的 Header，不允许按列名猜测、自动补列或忽略不匹配字段；
+4. 单个 V2 文件只允许承载一个 `(objectTypeId, propertyId)`；同一对象属性的大文件可按相同 scope/op 拆分多个 part 文件；
+5. `scope` 或 `op` 部分提供、字段为空或二者不成对时直接报错，不得自动回退到 V1；
+6. V2 的 `scope` 必须完整包含 ObjectType / Property 的 ID 和名称；OAG 以 ID 确定归属，并校验名称快照及 Property 与 ObjectType 的从属关系。
 
 `CLEAR` 不读取 CSV，因此不存在 CSV Schema：
 
 | `dataType` | `importMode` | CSV 文件要求 | 规范 Header |
 |---|---|---|---|
-| `METADATA_ENUM` | `FULL_REPLACE / INCREMENTAL` | `files` 必选，V1 | `property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op` |
+| `METADATA_ENUM` | `FULL_REPLACE / INCREMENTAL` | `files` 必选，V1 或 V2 | V1：`property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op`；V2：`value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue` |
 | `INSTANCE_VALUE` | `FULL_REPLACE / INCREMENTAL` | `files` 必选，V1 或 V2 | V1：`property_id,property_name,object_type_id,object_type_name,value,synonyms,op`；V2：`value` |
 | `INSTANCE_VALUE` | `CLEAR` | `files` 可省略且不读取 | 无 |
 
-> Header 是接口契约的一部分。V1/V2 各自有唯一规范 Header；V2 的 Header 仅为 `value`。不允许列缺失、列重排或额外未知列。V1/V2 的选择由文件级元数据决定，而不是由 OAG 猜测 CSV 内容决定。
+> Header 是接口契约的一部分。V1/V2 各自有唯一规范 Header；不允许列缺失、列重排或额外未知列。V1/V2 的选择由文件级元数据决定，而不是由 OAG 猜测 CSV 内容决定。
 
-**METADATA_ENUM CSV 字段（保持 V1 不变）：**
+**METADATA_ENUM CSV 字段**
+
+**V1：逐行元数据（已有格式，完全兼容）**
+
+Header：
+
+```csv
+property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op
+```
 
 | CSV 字段 | UPSERT | DELETE | 说明 |
 |---|---:|---:|---|
-| `property_id` | 必选 | 必选 | 引用 Enum 的 Property.id；作为稳定归属键的一部分 |
-| `property_name` | 必选 | 必选 | Property 的规范 `name`；由生产者提供，必须与 `property_id` 在当前 ontology generation 中一致 |
-| `object_type_id` | 必选 | 必选 | Property 所属 ObjectType.id；作为稳定归属键的一部分 |
-| `object_type_name` | 必选 | 必选 | ObjectType 的规范 `name`；由生产者提供，必须与 `object_type_id` 在当前 ontology generation 中一致 |
-| `value` | 必选 | 必选 | 真实标准枚举值；与两个归属 ID 一起确定本行操作的绑定 |
+| `property_id` | 必选 | 必选 | 引用 Enum 的 Property.id；作为绑定归属的一部分 |
+| `property_name` | 必选 | 必选 | Property 的规范 `name`；生产者提供，OAG 校验 ID/Name 一致性 |
+| `object_type_id` | 必选 | 必选 | Property 所属 ObjectType.id |
+| `object_type_name` | 必选 | 必选 | ObjectType 的规范 `name`；生产者提供，OAG 校验 ID/Name 一致性 |
+| `value` | 必选 | 必选 | 真实标准枚举值 |
 | `display_zh` / `display_en` / `display_lang_1` / `display_lang_2` | 可选 | 忽略 | 多语言显示名 |
 | `description_zh` / `description_en` / `description_lang_1` / `description_lang_2` | 可选 | 忽略 | 多语言描述 |
 | `synonyms` | 可选 | 忽略 | LF 语义的平铺同义词；CSV 中使用 `\n` 转义分隔 |
 | `defaultDataValue` | 可选 | 忽略 | 数据库实际过滤值；与 `value` 绑定并保存在 Enum 父记录 |
 | `op` | 必选 | 必选 | 行级 `UPSERT / DELETE`；`FULL_REPLACE` 中只允许 `UPSERT` |
 
-METADATA_ENUM 示例（保持不变）：
+V1 示例（保持不变）：
 
 ```csv
 property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op
 prop:ont:vehicle:sp:bodyColor,bodyColor,obj:ont:vehicle:Vehicle,Vehicle,red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\n赤色\nRed\nRojo",R,UPSERT
 ```
+
+**V2：文件级元数据（新增格式）**
+
+V2 将归属和操作移到 notice 的 `files[].scope/op`，CSV 保留枚举值自身的业务字段。
+
+Header：
+
+```csv
+value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue
+```
+
+文件描述：
+
+```json
+{
+  "scope": {
+    "objectTypeId": "obj:ont:vehicle:Vehicle",
+    "objectTypeName": "Vehicle",
+    "propertyId": "prop:ont:vehicle:sp:bodyColor",
+    "propertyName": "bodyColor"
+  },
+  "op": "UPSERT"
+}
+```
+
+CSV 内容：
+
+```csv
+value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue
+red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\\n赤色\\nRed\\nRojo",R
+blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\\nBlue\\nAzul",B
+```
+
+V2 字段规则：
+
+| CSV 字段 | UPSERT | DELETE | 说明 |
+|---|---:|---:|---|
+| `value` | 必选 | 必选 | 枚举值文本；用于定位当前 EnumValue |
+| `display_zh` / `display_en` / `display_lang_1` / `display_lang_2` | 可选 | 忽略 | 枚举值多语言显示名 |
+| `description_zh` / `description_en` / `description_lang_1` / `description_lang_2` | 可选 | 忽略 | 枚举值多语言描述 |
+| `synonyms` | 可选 | 忽略 | 枚举值平铺同义词；CSV 中使用 `\n` 转义分隔 |
+| `defaultDataValue` | 可选 | 忽略 | 枚举值数据库原始编码，仍属于 Enum 父记录，与 value 绑定 |
+
+V2 的 CSV Header 对 UPSERT / DELETE 固定不变。DELETE 行只要求 `value` 非空，其余枚举语义列可以为空且 OAG 忽略；UPSERT 行按字段规则读取并执行 §2.4.6 的 EnumValue 归并和一致性校验。文件级 `op` 对该文件全部枚举值生效。
+
+V1 与 V2 的归一化流程：
+
+```text
+V1:
+CSV row → property_id/property_name/object_type_id/object_type_name
+        + value/display/description/synonyms/defaultDataValue/op
+        → row-level OntologyMappingValidator
+
+V2:
+files[].scope + files[].op → file-level OntologyMappingValidator
+CSV row → value/display/description/synonyms/defaultDataValue
+        → inject scope/op into EnumValue source record
+
+统一:
+EnumValue Source Record Normalizer
+→ EnumType / EnumValue Identity Resolver
+→ 按 (enum_type_id, enum_value_id) 跨文件、跨 Chunk 归并
+→ 合并 property_bindings
+→ 校验 defaultDataValue / display / description / synonyms 一致性
+→ Deduplicator
+→ Embedding
+→ GaussVector + OpenSearch
+```
+
+**枚举归并约束：**
+
+1. 一个 V2 文件只对应一个 `(object_type_id, property_id)`；同一个 EnumType 被多个对象属性引用时，生产者按对象属性分别生成文件。
+2. OAG 根据每个文件的 scope 校验 Property 绑定的 EnumType，再根据枚举值映射得到 EnumValue 身份；相同 `(enum_type_id, enum_value_id)` 跨文件归并为一条父记录、一份向量，并将不同文件的对象属性归属合并到 `property_bindings[]`。
+3. `defaultDataValue` 仍与 `value` 绑定并保存在 Enum 父记录；同一 EnumValue 从多个文件/绑定归并时，必须遵守 §2.4.6 的编码一致性规则，出现不同非空编码即任务失败。
+4. 同一绑定、同一 EnumValue 在一个 Task 中出现冲突操作时拒绝该 Task；不同绑定对同一 EnumValue 分别执行 UPSERT / DELETE 属于绑定级操作，按 §2.4.6.8 合并，不得误判为父记录级冲突。
+5. `FULL_REPLACE` 仅允许 V1 行级或 V2 文件级 `UPSERT`；`INCREMENTAL` 允许 V1 行级混合 `UPSERT/DELETE`，或 V2 每文件一个 `UPSERT/DELETE`。
 
 **INSTANCE_VALUE V1：逐行元数据（已有格式，完全兼容）**
 
@@ -2693,7 +2782,7 @@ MinIO 的 `endpoint / accessKey / secretKey` 属于部署配置，不属于业�
 
 
 
-##### V2 文件级元数据请求示例
+##### INSTANCE_VALUE V2 文件级元数据请求示例
 
 同一个 notice 请求可携带多个对象属性文件；每个文件通过自己的 `scope/op` 描述归属和操作，CSV 只包含 `value`：
 
@@ -2750,6 +2839,47 @@ Apple
 ```
 
 如果某个属性需要拆分多个 part 文件，各 part 的 `scope/op` 保持一致；如果是增量删除，则将该文件的 `op` 设置为 `DELETE`，CSV 仍只提供待删除的 `value`。
+
+##### METADATA_ENUM V2 文件级元数据请求示例
+
+同一个 notice 请求可携带多个枚举文件；每个文件通过自己的 `scope/op` 描述一个对象属性的归属和操作。CSV 保留枚举值自身的多语言语义字段：
+
+```json
+{
+  "requestId": "oac-sgr-enum-20261205-000003",
+  "dataType": "METADATA_ENUM",
+  "importMode": "FULL_REPLACE",
+  "files": [
+    {
+      "bucket": "oag-retrieval-import",
+      "objectKey": "onto-retrieval/tenant-a/ontology-a/METADATA_ENUM/vehicle/bodyColor/part-00000.csv",
+      "fileFormat": "CSV",
+      "encoding": "UTF-8",
+      "hasHeader": true,
+      "rowCount": 2,
+      "size": 256,
+      "sha256": "7c222fb2927d828af22f592134e8932480637c0d4d7b31a7d7e6c80b7f5506ab",
+      "scope": {
+        "objectTypeId": "obj:ont:vehicle:Vehicle",
+        "objectTypeName": "Vehicle",
+        "propertyId": "prop:ont:vehicle:sp:bodyColor",
+        "propertyName": "bodyColor"
+      },
+      "op": "UPSERT"
+    }
+  ]
+}
+```
+
+对应 CSV Header 和数据：
+
+```csv
+value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue
+red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\\n赤色\\nRed\\nRojo",R
+blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\\nBlue\\nAzul",B
+```
+
+如果同一个 EnumType 被多个对象属性引用，OAC 应按对象属性拆分文件并分别设置 scope；OAG 根据 EnumValue 身份跨文件归并父记录和向量，同时合并所有 property_bindings。增量删除时将文件级 `op` 设置为 `DELETE`，CSV 仍使用相同 Header，但每行只要求 `value` 非空，其余语义字段忽略。
 
 ##### CLEAR 请求示例
 
@@ -3362,10 +3492,9 @@ components:
       type: object
       required: [bucket, objectKey, sha256]
       description: >-
-        MinIO 中的不可变 UTF-8 CSV 文件。METADATA_ENUM 始终使用原有逐行 V1 Schema；
-        INSTANCE_VALUE 支持 V1 逐行 Schema 和 V2 文件级 scope/op Schema。
+        MinIO 中的不可变 UTF-8 CSV 文件。METADATA_ENUM 和 INSTANCE_VALUE 均支持 V1 逐行 Schema 与 V2 文件级 scope/op Schema。
         scope 与 op 对旧调用方保持可选；二者均缺省时按 V1 解析，完整提供时按 V2 解析；
-        部分提供属于非法请求。V2 的 CSV Header 仅为 value。
+        部分提供属于非法请求。V2 的 CSV Header 按 dataType 区分：INSTANCE_VALUE 仅为 value，METADATA_ENUM 保留枚举值业务字段。
       properties:
         bucket: { type: string, minLength: 3, maxLength: 63 }
         objectKey: { type: string, minLength: 1, maxLength: 1024 }
@@ -3380,8 +3509,8 @@ components:
         scope:
           type: object
           description: >-
-            V2 INSTANCE_VALUE 文件级归属信息。四个字段必须同时提供且非空；
-            METADATA_ENUM 不允许使用该字段。
+            V2 文件级归属信息，适用于 METADATA_ENUM / INSTANCE_VALUE。四个字段必须同时提供且非空；
+            V1 调用方不传该字段，METADATA_ENUM 和 INSTANCE_VALUE 的 V2 调用方均必须提供。
           required: [objectTypeId, objectTypeName, propertyId, propertyName]
           properties:
             objectTypeId: { type: string, minLength: 1, maxLength: 256 }
@@ -3393,7 +3522,7 @@ components:
           type: string
           enum: [UPSERT, DELETE]
           description: >-
-            V2 INSTANCE_VALUE 文件级操作，作用于文件内所有数据行；
+            V2 文件级操作，作用于文件内所有数据行；
             FULL_REPLACE 仅允许 UPSERT，INCREMENTAL 允许 UPSERT/DELETE。
             V1 操作仍由 CSV 行内 op 提供，因此该字段缺省。
       additionalProperties: false
@@ -3403,8 +3532,7 @@ components:
       required: [requestId, dataType, importMode]
       description: >-
         FULL_REPLACE/INCREMENTAL 时 files 必选；CLEAR 时仅允许 dataType=INSTANCE_VALUE，files 选填。
-        同一请求内 dataType 必须一致；INSTANCE_VALUE 的每个文件可独立使用 V1 或 V2；
-        METADATA_ENUM 始终使用 V1。
+        同一请求内 dataType 必须一致；METADATA_ENUM 和 INSTANCE_VALUE 的每个文件均可独立使用 V1 或 V2。
       properties:
         requestId: { type: string, minLength: 1, maxLength: 256 }
         triggerTaskId: { type: string, maxLength: 256 }
@@ -3418,9 +3546,9 @@ components:
           minItems: 1
           description: >-
             FULL_REPLACE/INCREMENTAL 时必选；CLEAR 时选填。
-            METADATA_ENUM 文件使用原有规范 Header；
-            INSTANCE_VALUE 文件根据 scope/op 是否完整选择 V1 或 V2 Header。
+            METADATA_ENUM 和 INSTANCE_VALUE 文件均根据 scope/op 是否完整选择 V1 或 V2 Header；
             V1 文件不提供 scope/op；V2 文件必须完整提供 scope 四字段和 op。
+            METADATA_ENUM V2 保留 value/display/description/synonyms/defaultDataValue 列，INSTANCE_VALUE V2 仅保留 value 列。
           items: { $ref: '#/components/schemas/MinioCsvFile' }
       additionalProperties: false
 
@@ -3651,7 +3779,7 @@ components:
 
 ### 3.4.1 CSV Schema 与编码规则
 
-本节是 3.3.3 `index-data/notice` 中 CSV 契约的详细展开。**3.3.3 的接口级 Header/字段约束与本节必须保持同源一致**；接口实现应以 `dataType` 选择固定 Schema Validator，不允许分别维护两套可漂移的 CSV 定义。
+本节是 3.3.3 `index-data/notice` 中 CSV 契约的详细展开。**3.3.3 的接口级 Header/字段约束与本节必须保持同源一致**；接口实现应以 `dataType + parserMode` 选择固定 Schema Validator，不允许分别维护两套可漂移的 CSV 定义。
 
 所有 OAC / DataSync / 业务服务 → MinIO 的索引数据文件统一采用：
 
@@ -3670,7 +3798,9 @@ CSV 不包含 `vector`，因为向量必须由 OAG 使用当前配置的 Embeddi
 
 文本中出现逗号、双引号或换行时按标准 CSV quoting 规则转义；V1 的 `synonyms` 不保存 JSON Object，逻辑上仍以 LF 分隔；为保证“一条业务记录对应一条 CSV 物理行”，CSV 中推荐写入两个字符 `\n` 作为转义分隔，OAG 读取字段后一次性转换为 LF，再执行 trim/去空/去重。
 
-#### METADATA_ENUM CSV（V1，保持不变）
+#### METADATA_ENUM CSV
+
+**V1：逐行元数据（兼容原协议）**
 
 Header：
 
@@ -3681,9 +3811,9 @@ property_id,property_name,object_type_id,object_type_name,value,display_zh,displ
 | CSV 字段 | 目标字段 | 说明 |
 |---|---|---|
 | `property_id` | `property_bindings[].property_id` | 引用 Enum 的 Property.id |
-| `property_name` | `property_bindings[].property_name` | Property 的规范 `name`；生产者必选提供，OAG 校验 ID/Name 一致性 |
+| `property_name` | `property_bindings[].property_name` | Property 的规范 `name`；生产者提供，OAG 校验 ID/Name 一致性 |
 | `object_type_id` | `property_bindings[].object_type_id` | Property 所属 ObjectType.id |
-| `object_type_name` | `property_bindings[].object_type_name` | ObjectType 的规范 `name`；生产者必选提供，OAG 校验 ID/Name 一致性 |
+| `object_type_name` | `property_bindings[].object_type_name` | ObjectType 的规范 `name`；生产者提供，OAG 校验 ID/Name 一致性 |
 | `value` | `value` | 真实枚举值 |
 | `display_zh` / `display_en` / `display_lang_1` / `display_lang_2` | 对应 display 字段 | 多语言显示名 |
 | `description_zh` / `description_en` / `description_lang_1` / `description_lang_2` | 对应 description 字段 | 多语言描述 |
@@ -3691,7 +3821,81 @@ property_id,property_name,object_type_id,object_type_name,value,display_zh,displ
 | `defaultDataValue` | `defaultDataValue`（父记录字段） | 与 `value` 一一绑定的枚举值数据库原始值 |
 | `op` | 导入操作 | 行级 `UPSERT / DELETE` |
 
-相同规范枚举值的 CSV 行按 §2.4.6 归并。CSV 中每行仍携带来源行的 `defaultDataValue`，但 OAG 必须校验同一规范 `value` 的所有来源行编码一致，随后只将该值写入父记录一次；编码不一致时任务失败。METADATA_ENUM 不使用 V2 文件级 scope/op。
+V1 示例：
+
+```csv
+property_id,property_name,object_type_id,object_type_name,value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue,op
+prop:ont:vehicle:sp:bodyColor,bodyColor,obj:ont:vehicle:Vehicle,Vehicle,red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\n赤色\nRed\nRojo",R,UPSERT
+```
+
+**V2：文件级元数据（新增协议）**
+
+Header：
+
+```csv
+value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue
+```
+
+文件描述：
+
+```json
+{
+  "scope": {
+    "objectTypeId": "obj:ont:vehicle:Vehicle",
+    "objectTypeName": "Vehicle",
+    "propertyId": "prop:ont:vehicle:sp:bodyColor",
+    "propertyName": "bodyColor"
+  },
+  "op": "UPSERT"
+}
+```
+
+CSV 内容：
+
+```csv
+value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue
+red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\\n赤色\\nRed\\nRojo",R
+blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\\nBlue\\nAzul",B
+```
+
+V2 解析规则：
+
+- OAG 先校验文件级 `scope/op`，再校验 CSV Header；每条 CSV 记录继承同一个对象属性归属和操作类型。
+- `value` 是 UPSERT / DELETE 均必选的定位字段；UPSERT 读取 display、description、synonyms、defaultDataValue；DELETE 忽略这些语义列，除 value 外均可为空。
+- 为降低协议分支，V2 的 UPSERT / DELETE 使用相同固定 Header；不允许根据 op 改变列顺序或省略 Header 列。
+- 同一个对象属性的数据量较大时，可按相同 `scope/op` 拆分多个 part 文件；一个文件不能混入多个对象属性。
+
+**V1/V2 归一化：**
+
+```text
+V1:
+CSV row → property_id/property_name/object_type_id/object_type_name
+        + value/display/description/synonyms/defaultDataValue/op
+        → row-level OntologyMappingValidator
+
+V2:
+files[].scope + files[].op → file-level OntologyMappingValidator
+CSV row → value/display/description/synonyms/defaultDataValue
+        → inject scope/op into EnumValue source record
+
+统一:
+EnumValue Source Record Normalizer
+→ EnumType / EnumValue Identity Resolver
+→ 按 (enum_type_id, enum_value_id) 跨文件、跨 Chunk 归并
+→ 合并 property_bindings
+→ 校验 defaultDataValue / display / description / synonyms 一致性
+→ Deduplicator
+→ Embedding
+→ GaussVector + OpenSearch
+```
+
+相同 EnumValue 可能被多个 ObjectType / Property 引用，因此不能以文件或绑定作为父记录唯一键。OAG 必须按 §2.4.6 的 `(enum_type_id, enum_value_id)` 归并：同一 EnumValue 只生成一条父记录和一份向量，不同文件的 `scope` 只用于合并 `property_bindings[]`。同一 EnumValue 的 `defaultDataValue` 必须遵守 §2.4.6 的一致性规则；不同非空编码冲突时任务失败。
+
+V2 文件级 `op` 作用于文件中的全部 EnumValue，但其语义是**绑定级操作**：增量 DELETE 只删除当前 scope 对应的 `(object_type_id, property_id)` 绑定；保留其他绑定。只有最后一个绑定被删除时，才按 §2.4.6.8 的规则删除 EnumValue 父记录及 OpenSearch 文档。同一 EnumValue 在不同 scope 文件中分别 UPSERT / DELETE 可以并行归并；同一 EnumValue 的同一 scope 在同一 Task 中出现冲突操作时拒绝该 Task。
+
+操作约束：`FULL_REPLACE` 只允许 V1 行级或 V2 文件级 `UPSERT`；`INCREMENTAL` 允许 V1 行级混合 `UPSERT/DELETE`，或 V2 每文件一个 `UPSERT/DELETE`。
+
+---
 
 #### INSTANCE_VALUE CSV
 
@@ -3808,7 +4012,7 @@ S3Configuration.builder()
 
 文件上传成功并提交 `index-data/notice` 后，同一个 `objectKey` 在任务结束前不得覆盖。OAG 至少校验 Bucket 允许列表、Object 是否存在、size、sha256、CSV Header、dataType 对应 Schema 和可选 rowCount。百万/千万级数据必须流式读取，不允许一次性加载完整 CSV 到 JVM Heap。
 
-同一个 `index-data/notice` Task 内的所有 `files[]` 必须使用同一个 Bucket；`FILE_LIST` 继续只保存 objectKey 列表，Bucket 统一保存在任务级 `BUCKET_NAME`。完整的文件描述（包括可选 `scope/op`）另存于 `FILE_MANIFEST`，供后台解析、重试和 Checkpoint 恢复使用。如果调用方需要跨 Bucket 导入，应拆成多个 Task，避免任务持久化和重试语义出现歧义。
+同一个 `index-data/notice` Task 内的所有 `files[]` 必须使用同一个 Bucket；`FILE_LIST` 继续只保存 objectKey 列表，Bucket 统一保存在任务级 `BUCKET_NAME`。完整的文件描述（包括可选 `scope/op`）另存于 `FILE_MANIFEST`，供 METADATA_ENUM / INSTANCE_VALUE 两类数据后台解析、重试和 Checkpoint 恢复使用。如果调用方需要跨 Bucket 导入，应拆成多个 Task，避免任务持久化和重试语义出现歧义。
 
 任务执行期间 OAG 将 `FILE_MANIFEST` 和 `FILE_LIST` 视为不可变输入快照：
 
@@ -8476,19 +8680,27 @@ Multipart ETag 与摘要不一致
 
 V1/V2 文件协议兼容性覆盖：
 ```text
-V1：files[].scope/op 均缺省，按原 CSV Header 逐行解析
-V2：scope 四字段 + op 完整提供，CSV 仅 value，按文件级元数据解析
+METADATA_ENUM V1：scope/op 均缺省，按原 Header 逐行解析
+METADATA_ENUM V2：scope 四字段 + op 完整提供，CSV 保留 value/display/description/synonyms/defaultDataValue
+INSTANCE_VALUE V1：scope/op 均缺省，按原 Header 逐行解析
+INSTANCE_VALUE V2：scope 四字段 + op 完整提供，CSV 仅 value
 scope 缺字段 / 空值
 仅提供 scope、不提供 op
 仅提供 op、不提供 scope
-V2 请求却上传 V1 Header
-V1 请求却上传 value-only Header
-METADATA_ENUM 携带 scope/op
+V2 请求却上传对应 dataType 的 V1 Header
+V1 请求却上传对应 dataType 的 V2 Header
+METADATA_ENUM V2 UPSERT / DELETE 固定 Header
+METADATA_ENUM V2 DELETE 只要求 value，其余枚举语义字段忽略
+INSTANCE_VALUE V2 UPSERT / DELETE
 FULL_REPLACE 携带 DELETE
 INCREMENTAL 文件级 UPSERT / DELETE
+同一请求混合 V1/V2 METADATA_ENUM 文件
 同一请求混合 V1/V2 INSTANCE_VALUE 文件
 同一对象属性拆分多个 part 文件
-同一业务键跨文件出现 UPSERT/DELETE 冲突
+同一 EnumValue 跨多个对象属性文件归并为一条父记录和一份向量
+同一 EnumValue 不同绑定分别 UPSERT / DELETE
+同一 EnumValue 同一绑定出现 UPSERT/DELETE 冲突
+同一 EnumValue 跨文件 defaultDataValue 冲突
 相同 CSV 字节、不同 scope/op 的 Manifest Hash 和 Chunk ID 不同
 旧任务无 FILE_MANIFEST、旧 Checkpoint version=1 的恢复兼容
 ```
