@@ -374,7 +374,7 @@ Enum/Instance 都可以帮助形成最终语义结果，但不直接成为最短
 | 逻辑类型 | GaussVector 表 | OpenSearch Index | Owner | 索引粒度 | 稳定业务键 |
 |---|---|---|---|---|---|
 | 本体对象 | `t_oag_{ontology_id}` | `t_oag_{ontology_id}` | OAG | 1 个 ObjectType / Property 1 条记录 | `id` |
-| 枚举元素 | `t_oag_enum_{ontology_id}` | `t_oag_enum_{ontology_id}` | OAG | 本体内每个规范枚举值 1 条记录，归属见 §2.4.6 | `normalized(value)`（物理键 `value_key`） |
+| 枚举元素 | `t_oag_enum_{ontology_id}` | `t_oag_enum_{ontology_id}` | OAG | 本体内每个 (enum_type_id, enum_value_id) 1 条记录，归属见 §2.4.6 | (enum_type_id, enum_value_id) |
 | 实例元素 | `t_oag_instance_{ontology_id}` | `t_oag_instance_{ontology_id}` | OAG；业务侧提供源数据 | 1 个 Property 下去重后的 1 个 Instance Value 1 条记录 | `object_type_id + property_id + normalized(value)` |
 
 三类数据保持物理隔离，主要原因：
@@ -829,76 +829,88 @@ Distance：COSINE
 IVF_NLIST 推荐初值：4 * sqrt(N)
 ~~~
 
-GaussVector 每个 value_key 只保存一行和一份 vector。父记录的 property_bindings 使用 JSONB 数组保存；归属过滤通过 JSONB 包含条件表达，具体过滤能否下推到 ANN 必须以现网版本、索引类型和 EXPLAIN/压测结果为准。
+GaussVector 每个 enum_identity = (enum_type_id, enum_value_id) 只保存一行和一份 vector。当前物理表按 ontology_id 隔离，因此表内复合主键为 (enum_type_id, enum_value_id)。property_bindings 使用 JSONB 数组保存；归属过滤通过 JSONB 包含条件表达，过滤能否下推到 ANN 必须以现网版本、索引类型和 EXPLAIN / 压测结果为准。
 
 **OpenSearch：**
 
-- _id 使用与 GaussVector 相同的 value_key；
-- property_bindings 必须映射为 nested，不能使用普通 object 或相互独立的 ID 数组；
+- property_bindings 必须映射为 nested；
+- enum_type_id、enum_value_id 使用 keyword；
+- enum_type_name 使用 keyword + text 多字段；enum_type_display_*、enum_type_description_* 使用 text；
+- _id 使用 enum_type_id 与 enum_value_id 的无歧义可逆组合编码；共享索引时还需包含 tenant_id、ontology_id；
 - defaultDataValue 是父级 keyword 字段；
-- value、公共显示名、描述和同义词使用 §2.4.3 定义的全文映射。
+- value、EnumValue 描述、公共显示名和同义词使用 §2.4.3 定义的全文映射。
 
-两端必须保存并返回同一套父记录字段：
+两端父记录统一保存 enum_type_id、enum_type_name、类型级 display / description、enum_value_id、value、defaultDataValue、ordinal、is_default、EnumValue 描述、synonyms 和 property_bindings[]；vector 仅 GaussVector 保存。Dense 与 Lexical 以 (enum_type_id, enum_value_id) 对齐，不依赖 value 文本唯一性。
 
-~~~text
-value_key
-value
-defaultDataValue
-display_*
-description_*
-synonyms
-property_bindings[]
-  ├── object_type_id
-  ├── object_type_name
-  ├── property_id
-  ├── property_name
-  └── binding-specific text (optional)
-~~~
-
-因此 Dense 与 Lexical 两条通道都可以在不额外访问 OMS/NebulaGraph 的情况下，获得唯一枚举值、其数据库编码以及完整的对象属性归属信息。
-
-当 Property/ObjectType 发生 rename 且 ID 不变时，通过 ontology generation 的索引刷新/增量 UPSERT 同步更新两套存储中的名称快照；名称变化不改变 value_key，也不触发向量重算。
+Property / ObjectType rename 且 ID 不变时，只刷新名称快照，不改变 enum_identity，也不触发向量重算。EnumType 的 name、display 或 description 发生变化时，enum_type_id 不变，但由于类型语义参与 Embedding，需要刷新该 EnumType 下相关 EnumValue 的向量和全文索引。
 
 ### 2.4.5 统一数据约束
 
-- **唯一值约束**：同一租户、同一本体、同一生效 Generation 内，一个 normalized(value) 只能对应一条父记录、一个 value_key、一份向量和一个 OpenSearch 父文档；
-- **值与编码约束**：defaultDataValue 与 value 一一绑定，保存在父记录。相同规范值的所有来源绑定必须使用同一个编码；出现多个不同的非空编码时，作为数据冲突处理；
-- **多归属约束**：一个值可以被多个对象属性引用，property_bindings[] 按 (object_type_id, property_id) 去重；
+- **唯一身份约束**：同一租户、同一本体、同一生效 Generation 内，一个 (enum_type_id, enum_value_id) 只对应一条父记录、一份向量和一个 OpenSearch 父文档；当前 GaussVector 表按 ontology_id 隔离，物理主键为 (enum_type_id, enum_value_id)；
+- **跨类型隔离约束**：不同 EnumType 即使 normalized(value) 相同，也必须保留为不同父记录；同一 EnumType 下不同 enum_value_id 也不得因 value 文本相同而自动合并；
+- **ID 与名称约束**：enum_type_id、enum_value_id 是确定性身份字段；enum_type_name 仅用于语义检索和展示，不作为主键或唯一键；
+- **值与编码约束**：defaultDataValue 与同一 EnumType 下的 enum_value_id 绑定，保存在父记录。相同 enum_identity 的所有来源必须使用同一个 value 和 defaultDataValue；出现冲突时阻止该值写入或阻止新 Generation 发布；
+- **多归属约束**：一个 EnumValue 可以被多个对象属性引用，property_bindings[] 按 (object_type_id, property_id) 去重；
 - **归属约束**：property_id / object_type_id 是确定性归属事实；property_name / object_type_name 是当前 ontology generation 的可读名称快照；
-- **引用校验约束**：一个 EnumType 被多个 Property 引用时，先逐个校验 Property 与 ObjectType 归属，再按规范值聚合；
-- **文本归并约束**：公共文本放父记录，绑定间不同的文本放对应绑定；归并规则见 §2.4.6；
-- Enum synonym 不建立独立记录；
-- property_name / object_type_name 不进入 Value Embedding，也不作为业务唯一键；
+- **EnumType 约束**：父记录保存 enum_type_id、enum_type_name 及类型级 display / description；property_bindings[] 不重复保存 EnumType 字段；
+- **引用校验约束**：每个 Property 引用的 EnumType ID 必须与父记录 enum_type_id 一致；
+- Enum synonym 不建立独立记录；property_name / object_type_name 不进入 Value Embedding；
 - 物理 Schema 按语言字段逐列展开，不能重新合并成多语言 JSON 对象；
-- value 的规范化规则沿用 §2.2.3；原始业务文本仍保留在 value，规范化值只用于去重、业务键比较、Exact 匹配和幂等判断。
+- normalized(value) 沿用 §2.2.3，仅用于文本规范化、精确匹配和同一 EnumType 内的重复标签质量检查，不再用于跨 EnumType 的父记录身份或聚合键。
 
-### 2.4.6 枚举值唯一父记录与对象属性绑定列表
 
-#### 2.4.6.1 记录身份和唯一键
+### 2.4.6 EnumValue 唯一父记录与对象属性绑定列表
 
-在同一租户、同一本体的一个生效 Generation 内，t_oag_enum_{ontology_id} 对每个 normalized(value) 保存 **1 行、1 个 1024 维向量**；OpenSearch 对应 **1 个父文档**。
+#### 2.4.6.1 记录身份与唯一键
+
+源本体结构中，EnumType 由顶层 id / name 标识，EnumValue 由 values[] 中的 id 标识。索引沿用原生 ID，不通过 value 文本生成独立哈希键，也不使用 EnumType.name 作为联合主键。
+
+逻辑身份：
 
 ~~~text
-value_key = lowercase_hex(SHA-256(UTF-8(normalized(value))))
+enum_identity = (tenant_id, ontology_id, enum_type_id, enum_value_id)
 ~~~
+
+当前 GaussVector 物理表按 ontology_id 隔离，租户边界由现有租户隔离机制保证，因此表内复合主键为：
+
+~~~sql
+PRIMARY KEY (enum_type_id, enum_value_id)
+~~~
+
+若未来跨租户、跨本体共用物理表，唯一键扩展为 (tenant_id, ontology_id, enum_type_id, enum_value_id)。OpenSearch 若按 ontology / tenant 独立建索引，_id 使用 enum_type_id 与 enum_value_id 的无歧义可逆组合编码；共享索引时将 tenant_id、ontology_id 一并纳入 _id。Dense、Lexical、RRF 和增量更新均以 (enum_type_id, enum_value_id) 为身份。
 
 | 粒度 | 唯一标识 | 用途 |
 |---|---|---|
-| 唯一枚举值父记录 | value_key | GaussVector 定义 CHAR(64) NOT NULL PRIMARY KEY；OpenSearch 使用相同值作为 _id |
-| 父记录中的归属绑定 | (object_type_id, property_id) | 同一对象属性对在一个 value_key 下只出现一次；来源行 UPSERT / DELETE 定位到 (value_key, object_type_id, property_id) |
+| EnumValue 父记录 | (enum_type_id, enum_value_id) | GaussVector 复合主键；OpenSearch _id 的逻辑身份 |
+| EnumType | enum_type_id | 类型级确定性 ID，用于过滤、归属校验和 Embedding 上下文 |
+| EnumType 名称 | enum_type_name | 可读名称和关键词检索字段，不作为主键 |
+| 父记录中的归属绑定 | (object_type_id, property_id) | 同一 EnumValue 下同一对象属性对只出现一次；来源操作定位到 (enum_type_id, enum_value_id, object_type_id, property_id) |
 
-normalized(value) 沿用 §2.2.3。原始标准值保存在父记录 value。空值或规范化后为空的值不入库。一个规范值出现多种原文时，采用当前本体确认的标准拼写；来源无法给出唯一标准拼写时按 §2.6.2 报冲突。命中已有 value_key 时，必须将入参规范值与已有记录的 normalized(value) 比对；若不同，中止写入并报告摘要碰撞。
+value 是枚举值的标准业务文本，不是唯一键。normalized(value) 仅用于文本匹配和同一 EnumType 内的重复标签检查，不用于跨 EnumType 聚合。同一个 value 被 AccountClassEnum、AccountStatusEnum 引用时，必须分别建立父记录和向量。同一 EnumType 下两个不同 enum_value_id 即使 value 相同，也不得自动合并，应报告重复标签 / 编码歧义。
+
+同一 (enum_type_id, enum_value_id) 的来源记录必须具有一致的 value、defaultDataValue 和 EnumType 公共元数据。空 ID、空 value 或空 EnumType ID 不入库；同一身份对应不同 value 或不同非空 defaultDataValue 时，判定为源数据冲突。
 
 #### 2.4.6.2 父记录字段结构
 
 | 字段 | GaussVector | OpenSearch | 说明 |
 |---|---|---|---|
-| value_key | CHAR(64) PRIMARY KEY | _id | normalized(value) 的 SHA-256，唯一值身份 |
-| value | VARCHAR(4096 CHAR) NOT NULL | text + value.keyword | 真实标准枚举值 |
-| defaultDataValue | TEXT，可选 | keyword | 与 value 一一绑定的数据库原始值；保留 "0"、前导零等原始编码；同一规范值的所有引用共享同一个编码 |
-| vector | DOUBLE[] NOT NULL | 不存储 | 每个唯一值一份 1024 维向量，沿用 §2.4.4 的 GsIVFFLAT / COSINE |
-| display_*、description_*、synonyms | 各语言槽位及同义词分别用 TEXT | 沿用 §2.4.3 的父级全文映射 | 跨绑定一致的公共文本；语言槽位为 zh、en、lang_1、lang_2，同义词用 LF 分隔 |
-| property_bindings | JSONB NOT NULL，根节点为数组 | nested | 当前值的全部对象属性引用；已发布记录至少有一项；按 (object_type_id, property_id) 稳定排序 |
+| enum_type_id | VARCHAR(512)，复合主键组成列 | keyword | EnumType.id，父级确定性类型 ID |
+| enum_type_name | VARCHAR(512) | keyword + text | EnumType.name，可变更，不作为唯一键 |
+| enum_type_display_zh / en / lang_1 / lang_2 | 各语言 TEXT | text | EnumType.display |
+| enum_type_description_zh / en / lang_1 / lang_2 | 各语言 TEXT | text | EnumType.description |
+| enum_value_id | VARCHAR(512)，复合主键组成列 | keyword | EnumType.values[].id，枚举值原生 ID |
+| value | VARCHAR(4096 CHAR) NOT NULL | text + value.keyword | EnumValue.value，真实标准枚举值 |
+| defaultDataValue | TEXT，可选 | keyword | 与当前 enum_identity 对应的数据库原始编码，保留 "0"、前导零等字符串 |
+| ordinal | VARCHAR(64)，可选 | keyword | 源 EnumValue.ordinal，按源数据格式保留 |
+| is_default | BOOLEAN，可选 | boolean | EnumValue.isDefault；导入时将字符串 true / false 规范化为布尔值 |
+| vector | DOUBLE[] NOT NULL | 不存储 | 每个 enum_identity 一份 1024 维向量 |
+| enum_value_description_zh / en / lang_1 / lang_2 | 各语言 TEXT | text | EnumValue.description |
+| synonyms | TEXT | text multi-field | EnumValue 同义词，按 LF 分隔 |
+| property_bindings | JSONB NOT NULL，根节点为数组 | nested | 当前 EnumValue 的全部对象属性引用；按 (object_type_id, property_id) 稳定排序 |
+
+复合主键可支持以 enum_type_id 为前缀的类型过滤；若目标数据库执行计划未利用该索引，再单独评估 enum_type_id B-tree，避免创建冗余索引。OpenSearch 的 enum_type_id 必须为 keyword；enum_type_name 建立 keyword 子字段供精确匹配，并保留 text 字段供关键词召回。
+
+EnumType.defaultValue 是对 values[] 中某一个 EnumValue 的引用 / 投影，不是新的 EnumValue。导入时校验 defaultValue.id 必须指向 values[].id 中的一项，不得将 defaultValue 再生成一条父记录或一份向量。
 
 #### 2.4.6.3 property_bindings 元素结构
 
@@ -908,138 +920,115 @@ normalized(value) 沿用 §2.2.3。原始标准值保存在父记录 value。空
 | object_type_name | JSON string，最多 512 字符 | keyword | 必填，当前模型的权威名称快照 |
 | property_id | JSON string，最多 512 字符 | keyword | 必填，Property 确定性 ID |
 | property_name | JSON string，最多 512 字符 | keyword | 必填，当前模型的权威名称快照 |
-| display_*、description_*、synonyms | 可选 JSON string | nested 内的全文字段 | 仅保存该绑定与父记录公共文本不同的差异内容 |
+| display_*、description_*、synonyms | 可选 JSON string | nested 内全文字段 | 仅保存该绑定与父记录公共文本不同的差异内容 |
 
-**明确禁止：** property_bindings[] 中不得出现 defaultDataValue。该字段只在父记录保存一次，与父记录 value 一一绑定。选择某个绑定只决定返回哪个对象属性归属，不会改变该值对应的数据库编码。
+明确禁止：property_bindings[] 中不得出现 enum_type_id、enum_type_name、enum_value_id、value 或 defaultDataValue。它们都是父记录字段；绑定元素只描述该 EnumValue 被哪些 ObjectType / Property 引用。
 
-#### 2.4.6.4 多来源文本与编码归并规则
+#### 2.4.6.4 多来源文本、编码与归属归并规则
 
-同一 normalized(value) 可能从多个 Property 引用行归并而来。OAG 必须按以下规则生成父记录：
+同一个 EnumValue 可能从多个 Property 引用行归并而来。OAG 必须先按 (enum_type_id, enum_value_id) 分组，再按以下规则构建父记录：
 
-1. **编码归并**：汇总同一规范值所有来源行的非空 defaultDataValue。没有非空值时父记录为 NULL；只有一个不同的非空值时写入父记录一次；出现两个或以上不同的非空值时判定为编码冲突，阻止该值写入或阻止新 Generation 发布。不得将编码差异拆到不同绑定中。
-2. **显示名和描述归并**：同一语言槽位在所有来源绑定中一致时保存为父记录公共字段；若绑定间存在差异，则将各自的实际值保存在对应绑定的差异字段中，避免丢失来源语义。
-3. **同义词归并**：规范化后各绑定共有的同义词可提升为父记录公共 synonyms；只在部分绑定出现的同义词保留在相应绑定的 synonyms 中。
-4. **归属归并**：按 (object_type_id, property_id) 去重；同一绑定重复出现时幂等合并名称快照和差异文本，不得产生重复元素。
-5. **向量生成**：完成父级公共文本归并后，以 value + 公共 display/description/synonyms 生成一次向量；绑定级差异文本不进入共享向量。
+1. **类型身份与元数据**：同一 enum_type_id 的 name、display、description 在同一 Generation 内必须一致；来源快照不一致时阻止该类型数据发布。
+2. **值与编码归并**：同一 enum_identity 的 value 必须一致；汇总所有来源的非空 defaultDataValue。没有非空值时父记录为 NULL；只有一个不同的非空值时写入一次；出现两个或以上不同编码时判定为冲突，不得拆到绑定内。
+3. **同名值检查**：不同 enum_type_id 的相同 normalized(value) 是合法跨类型重名，分别保存；同一 enum_type_id 下不同 enum_value_id 的相同 normalized(value) 是重复标签风险，不得合并，进入数据质量冲突清单。
+4. **显示名和描述归并**：EnumType display / description 属于类型级父字段；EnumValue description 在所有来源一致时保存为父记录公共字段，绑定间有差异时保存到对应绑定差异字段。
+5. **同义词归并**：各绑定共有的同义词可提升为父记录公共 synonyms；只在部分绑定出现的同义词保留在相应绑定。
+6. **归属归并**：按 (object_type_id, property_id) 去重；同一绑定重复出现时幂等合并名称快照和差异文本。校验 Property 当前引用的 EnumType ID 必须等于父记录 enum_type_id。
+7. **向量生成**：Embedding 文本由 EnumType name / display / description，加上 EnumValue value / description / 公共 synonyms 组成；每个 enum_identity 只生成一份向量。ID、defaultDataValue、ordinal、is_default 和 property_bindings ID 不进入 Embedding。EnumType 公共语义变化时，重算该类型下相关向量；绑定名称变化不触发重算。
+
+建议 Embedding 输入：
+
+~~~text
+EnumType Name: AccountClassEnum
+EnumType Display: AccountClass
+EnumType Description: The actual use and purpose of an account.
+EnumValue: Normal account
+EnumValue Description: Real customer's account.
+EnumValue Synonyms: ...
+~~~
 
 #### 2.4.6.5 父记录示例
 
-标准值“华为”被三个属性引用，最终只保存一条父记录：
-
 ~~~json
 {
-  "value_key": "sha256-value-key",
-  "value": "华为",
-  "defaultDataValue": "0",
+  "enum_type_id": "dtmi.65313863.enum.6434336231306439.1",
+  "enum_type_name": "AccountClassEnum",
+  "enum_type_display_en": "AccountClass",
+  "enum_type_description_en": "The actual use and purpose of an account.",
+  "enum_value_id": "dtmi.65313863.enumVal.6565396434663637.1",
+  "value": "Normal account",
+  "defaultDataValue": "1",
+  "ordinal": "1",
+  "is_default": true,
   "vector": ["...1024 dimensions..."],
   "property_bindings": [
     {
-      "object_type_id": "ot_device",
-      "object_type_name": "Device",
-      "property_id": "p_brand",
-      "property_name": "brand"
+      "object_type_id": "ot_account",
+      "object_type_name": "Account",
+      "property_id": "p_account_class",
+      "property_name": "accountClass"
     },
     {
-      "object_type_id": "ot_device",
-      "object_type_name": "Device",
-      "property_id": "p_vendor",
-      "property_name": "vendor"
-    },
-    {
-      "object_type_id": "ot_site",
-      "object_type_name": "Site",
-      "property_id": "p_supplier",
-      "property_name": "supplier"
+      "object_type_id": "ot_customer",
+      "object_type_name": "Customer",
+      "property_id": "p_account_class",
+      "property_name": "accountClass"
     }
   ]
 }
 ~~~
 
-这里 defaultDataValue="0" 是“华为”这个唯一枚举值的父级编码，三个对象属性引用共享该编码。若三个来源行的编码不一致，该样例不能被发布。
+如果 AccountStatusEnum 也存在 value = "Normal account"，必须使用自己的 enum_type_id / enum_value_id 生成另一条父记录和另一份向量；两条记录的 defaultDataValue 可以相同，也可以不同，不构成跨类型编码冲突。
 
-#### 2.4.6.6 按归属过滤与返回
+#### 2.4.6.6 按 EnumType / 归属过滤与返回
 
-GaussDB 的绑定过滤使用：
+GaussDB 绑定过滤使用 property_bindings @> CAST(:binding_filter AS JSONB)。EnumType ID 与 defaultDataValue 都是父级标量条件，不放入 JSONB。
 
-~~~sql
-property_bindings @> CAST(:binding_filter AS JSONB)
-~~~
-
-在支持 JSONB GIN 的现网表类型上，可为 property_bindings 建 GIN 索引加速包含查询。defaultDataValue 是父记录字段，按普通标量条件过滤，不放入 JSONB 条件。
-
-| 查询输入 | GaussDB JSON 参数 | 示例应返回的绑定 |
+| 查询输入 | GaussVector 条件 | 说明 |
 |---|---|---|
-| 仅对象 ot_device | [{"object_type_id":"ot_device"}] | Device.brand 和 Device.vendor |
-| 仅属性 p_brand | [{"property_id":"p_brand"}] | 所有实际引用 p_brand 的绑定；若 ID 非全局唯一，可能返回多个 ObjectType |
-| 同时指定 ot_device、p_brand | [{"object_type_id":"ot_device","property_id":"p_brand"}] | 仅 Device.brand；父记录返回 defaultDataValue="0" |
-| 同时指定 ot_site、p_brand | [{"object_type_id":"ot_site","property_id":"p_brand"}] | 空；示例中 Site 只绑定 supplier |
-| value 查询附加 defaultDataValue="0" | 不需要 JSON 参数，父记录字段精确过滤 | 在 value 语义检索候选中，仅保留父级编码为 "0" 的唯一值记录，再按需展开绑定 |
+| 仅 enum_type_id | enum_type_id = :enum_type_id | 精确限定 EnumType |
+| 仅 object_type_id | property_bindings @> '[{"object_type_id":"ot_device"}]' | 该 ObjectType 下全部 Property |
+| 仅 property_id | property_bindings @> '[{"property_id":"p_brand"}]' | 所有实际引用该 Property ID 的绑定 |
+| object_type_id + property_id | 同一个 JSON 对象中的两个 ID | 防止跨绑定交叉匹配 |
+| enum_type_id + object_type_id + property_id | 父级类型过滤 AND JSONB 绑定过滤 | 同时限定枚举类型和对象属性 |
+| value + defaultDataValue | value 语义条件 AND 父级编码精确条件 | 编码不进入 Embedding |
 
-多组已链接的候选按“组内 AND、组间 OR”查询。每个对象属性条件必须作为一个完整 JSON 对象传入，不能把多个 ObjectType ID 和 Property ID 分别拆成两个独立集合再交叉组合。
-
-OpenSearch 双 ID 过滤示例：
-
-~~~json
-{
-  "query": {
-    "nested": {
-      "path": "property_bindings",
-      "score_mode": "none",
-      "query": {
-        "bool": {
-          "filter": [
-            {"term": {"property_bindings.object_type_id": "ot_device"}},
-            {"term": {"property_bindings.property_id": "p_brand"}}
-          ]
-        }
-      },
-      "inner_hits": {
-        "name": "matched_bindings",
-        "size": 100
-      }
-    }
-  }
-}
-~~~
-
-defaultDataValue 的过滤在父级 bool.filter 中使用 term，不能放在 property_bindings nested 子句中。它作为 value 语义检索的附加精确过滤条件；若业务只按编码做精确查找，则走父记录标量查询，不计入 Dense/Lexical 混合召回 TopK。inner_hits 用于返回本次命中的绑定证据；如果要返回完整归属列表，应从父文档 _source.property_bindings 读取，不能将 inner_hits.size 当作绑定总数。
+多组已链接候选按组内 AND、组间 OR 查询。OpenSearch 中 enum_type_id / defaultDataValue 放在父级 bool.filter；ObjectType / Property 条件放在同一个 nested 子句中。inner_hits 只返回本次命中的绑定证据；完整绑定列表从父文档 _source.property_bindings 读取。
 
 #### 2.4.6.7 归属过滤下的 Dense TopK
 
-目标是取指定归属范围内的 K 个**唯一枚举值父记录**，而不是 K 个绑定元素。
+TopK 统计唯一 (enum_type_id, enum_value_id)，不是绑定元素数量，也不是不同 value 文本数量。
 
-- 无绑定过滤时，直接执行全本体 Dense ANN；
-- 有绑定过滤时，优先验证当前 GaussVector 版本及索引类型能否将 JSONB/标量过滤有效下推到 ANN 执行计划；必须通过 EXPLAIN 和压测确认，不能仅凭 SQL 同时包含 WHERE 和 ORDER BY 就认定过滤已在 ANN 阶段生效；
-- 若 GsIVFFLAT 路径不能稳定返回过滤范围内的 TopK，采用“先通过 JSONB GIN / 标量条件过滤出合格 value_key，再在合格父记录集合内按 COSINE 距离排序”的两阶段方案，避免全局 TopK 后过滤造成候选不足；
-- 当过滤后候选集合较大、精确排序成本不可接受时，可将每个对象属性对映射为本体内稳定编号，由绑定列表同步派生 binding_ids BIGINT[]，评估支持标量过滤的 GsDiskANN 混合索引。该列只是过滤加速冗余列，不能替代 property_bindings 作为归属事实源；
-- 所有路径均以 value_key 为唯一召回身份；不得把 JSONB 数组展开为多行后再执行 ANN TopK。
+- 无类型和绑定过滤时执行全本体 Dense ANN；相同 value 跨 EnumType 不合并；
+- 指定 enum_type_id 时，优先结合父级标量过滤；复合主键可支持类型前缀过滤，但 ANN 是否在 TopK 前执行该过滤须通过执行计划验证；
+- 有绑定过滤时，验证 JSONB / 标量条件能否下推到 ANN；若不能稳定返回过滤范围内 TopK，先用复合主键 / GIN 过滤合格身份，再在候选集合内按 COSINE 精确排序；
+- 候选集合较大时，可将对象属性对映射为本体内稳定编号，派生 binding_pair_ids BIGINT[] 评估 GsDiskANN 混合索引；派生列不能替代 JSONB 归属事实源；
+- 不得把 JSONB 数组展开为多行后再执行 ANN TopK。
 
 #### 2.4.6.8 构建、迁移与增量更新
 
-| 操作 | 对同一 value_key 的处理 |
+| 操作 | 处理规则 |
 |---|---|
-| 全量构建 / 旧索引迁移 | 在 Staging Generation 按值跨文件、跨 Chunk 归并；校验 defaultDataValue 一致性；按对象与属性 ID 去重；归并公共文本；再生成一份向量和一个父文档。局部重建必须保留覆盖范围外的绑定 |
-| 增量 UPSERT 绑定 | 新增或覆盖请求指定的 (object_type_id, property_id) 绑定，保留其他引用；绑定名称或绑定级文本变化只刷新对应绑定，不触发向量重算 |
-| 增量 UPSERT 编码 | defaultDataValue 是父记录级字段。只有在同一 value 的全部来源记录完成一致性校验后，才允许更新父记录编码；更新后对该值的所有引用统一生效，不允许单独修改某个绑定的编码 |
-| 增量 DELETE 绑定 | 只移除指定对象属性绑定，父记录 value、defaultDataValue 和向量保持不变；最后一个绑定被移除时，才删除父记录和 OpenSearch 文档 |
-| 并发与故障重放 | 对同一 value_key 按持久化导入顺序串行合并；Gauss 事务内以唯一键处理首插竞争并锁定现有行。导入控制状态记录已应用操作序号和删除水位；用单调写入版本拒绝迟到的旧快照。两端核对通过后推进 §3.7 的 Checkpoint |
+| 全量构建 / 迁移 | 按 (enum_type_id, enum_value_id) 跨文件、跨 Chunk 归并；校验类型元数据、value、defaultDataValue；按对象属性 ID 去重；再生成一份向量和一个父文档 |
+| 增量 UPSERT 绑定 | 定位复合身份后新增 / 覆盖指定 (object_type_id, property_id)，保留其他引用；绑定名称变化不触发向量重算 |
+| 增量 UPSERT EnumValue | 按复合身份定位；value 或 defaultDataValue 变化前校验源本体版本及所有引用的一致性 |
+| 增量 UPSERT EnumType | enum_type_id 不变时更新 name / display / description；因类型语义参与 Embedding，重算该类型下相关 EnumValue 向量 |
+| 增量 DELETE 绑定 | 只移除指定绑定；最后一个绑定被移除时，按索引范围策略删除父记录和 OpenSearch 文档 |
+| 并发与故障重放 | 对同一复合身份按导入顺序串行合并；Gauss 事务内以复合唯一键处理首插竞争并锁定现有行；两端核对通过后推进 Checkpoint |
 
-发布前分别核对 **Gauss 行数、OpenSearch 父文档数、源数据规范值去重数三者相等**，并逐值核对父记录 defaultDataValue 与源数据一致、绑定集合完整且无重复。使用上例验证跨 Chunk 重放后仍为 1 行、1 个父级编码、3 个绑定；删除 Device.brand 后仍为 1 行、1 个父级编码、2 个绑定；删除最后一项后为 0 行。对高引用值同时验证最大绑定数、父文档大小和完整回传；超出部署的 nested 容量时报告具体值与引用数，保留原生效 Generation。迁移时记录全量快照的增量起点，并按顺序向新索引补齐到切换水位。依 §3.6.3 完成双端验证后切换读流量；回退使用已追平写入水位的旧 Generation。
-
-实现参考见 [GaussDB JSONB 索引](https://support.huaweicloud.com/centralized-ref-v10-gaussdb/gaussdb-38-0258.html)、[GaussDB 向量标量混合索引约束](https://support.huaweicloud.com/intl/zh-cn/centralized-vector-devg-v10-gaussdb/gaussdb-80-0012.html) 和 [OpenSearch nested 字段与匹配项返回](https://docs.opensearch.org/latest/mappings/supported-field-types/nested/)。
+发布前核对 Gauss 父记录数、OpenSearch 父文档数、源数据 distinct (enum_type_id, enum_value_id) 数三者相等；逐条校验父级类型、value、defaultDataValue 和绑定集合。必须验证：相同 value 跨两个 EnumType 保留两条父记录；同一 EnumValue 被三个 Property 引用仍为一条父记录、一个向量、三个绑定；删除一个绑定不删除父记录，删除最后一个绑定才按策略删除记录。EnumType.defaultValue 必须指向 values[] 中已有元素，不能额外生成索引记录。
 
 ---
-
 ### 2.4.7 多条件混合检索逻辑：Value + Property / ObjectType 联合查询
 
 本节定义枚举值在 GaussVector 与 OpenSearch 中的在线混合检索逻辑。检索目标不是把一个枚举值的多组引用拆成多条可竞争 TopK 的记录，而是**先以唯一枚举值父记录为召回单元，再按查询条件筛选或展开其对象属性绑定**。
 
 #### 2.4.7.1 检索基本原则
 
-1. **唯一值召回**：TopK 统计不同 value_key 的数量，不统计 property_bindings[] 元素数量。同一个 value 被 10 个对象属性引用，仍只占 1 个父记录 TopK 名额；
+1. **唯一值召回**：TopK 统计不同 (enum_type_id, enum_value_id) 的数量，不统计 property_bindings[] 元素数量。同一个 EnumValue 被 10 个对象属性引用，仍只占 1 个父记录 TopK 名额；相同 value 跨 EnumType 不合并；
 2. **绑定级归属过滤**：property_id、object_type_id 及名称快照属于同一个 property_bindings[] 元素；多个条件必须在同一个 nested/JSONB 元素内同时成立；
 3. **父级编码返回**：value 与 defaultDataValue 都来自唯一父记录；property_bindings[] 只描述引用该值的对象属性关系；
-4. **Dense 与 Lexical 共用业务身份**：GaussVector 和 OpenSearch 都以 value_key 标识同一父记录；Dense 在 GaussVector 执行，Keyword/Fuzzy 在 OpenSearch 执行，结果按 value_key 对齐；
+4. **Dense 与 Lexical 共用业务身份**：GaussVector 和 OpenSearch 都以 enum_identity 标识同一父记录；Dense 在 GaussVector 执行，Keyword/Fuzzy 在 OpenSearch 执行，结果按 enum_identity 对齐；
 5. **过滤语义一致**：两条通道必须使用相同的 bindingFilters 和相同的组内 AND、组间 OR 语义；
 6. **先限定候选范围再取 TopK**：存在对象属性作用域时，尽可能在召回阶段施加作用域过滤；不能先取全局 TopK 再在应用层过滤，否则容易造成过滤后候选不足；
 7. **引用数量不放大分数**：同一父记录在每个通道只产生一个唯一值 rank；多个绑定不会重复增加该值的通道排名或 RRF 分数。
@@ -1049,6 +1038,8 @@ defaultDataValue 的过滤在父级 bool.filter 中使用 term，不能放在 pr
 ~~~json
 {
   "value": "华为",
+  "enumTypeId": null,
+  "enumTypeName": null,
   "bindingFilters": [
     {
       "objectTypeId": "ot_device",
@@ -1062,8 +1053,10 @@ defaultDataValue 的过滤在父级 bool.filter 中使用 term，不能放在 pr
 
 | 字段 | 必选 | 说明 |
 |---|---:|---|
-| value | 是 | 用户输入的原始值表达，用于生成 Dense Query Embedding 和 OpenSearch Keyword/Fuzzy 查询 |
-| bindingFilters | 否 | 对象属性作用域过滤条件；为空表示全本体 Value-only 检索 |
+| value | 是 | 用户输入的原始值表达，用于生成 Dense Query Embedding 和 OpenSearch Keyword/Fuzzy 查询；不是唯一身份 |
+| enumTypeId | 否 | EnumType 确定性 ID；作为父级精确过滤条件 |
+| enumTypeName | 否 | EnumType 可读名称；先解析为 enumTypeId，不作为主键 |
+| bindingFilters | 否 | 对象属性作用域过滤条件；为空表示不限定 Property |
 | bindingFilters[].objectTypeId | 否 | ObjectType 确定性 ID |
 | bindingFilters[].propertyId | 否 | Property 确定性 ID |
 | defaultDataValue | 否 | 数据库原始编码的精确过滤条件，作用于父记录字段 |
@@ -1089,7 +1082,8 @@ defaultDataValue 的过滤在父级 bool.filter 中使用 term，不能放在 pr
 
 | 查询场景 | 归属过滤条件 | 实际检索范围 | 返回绑定 |
 |---|---|---|---|
-| value | 无 | 当前 ontology 的全部唯一枚举值 | 命中值的全部 property_bindings[] |
+| value | 无 | 当前 ontology 的全部 EnumType 中匹配的 EnumValue；相同 value 跨类型保留多条父记录 | 命中父记录的全部 property_bindings[] |
+| value + enum_type_id | 父级 enum_type_id 精确过滤 | 指定 EnumType 下匹配的 EnumValue | 命中父记录的全部 property_bindings[] |
 | value + property | 先将 Property 名称链接为一个或多个 (object_type_id, property_id) | 仅在链接得到的 Property 归属范围内检索 | 返回匹配绑定 |
 | value + property_id | property_id = p_brand | 所有引用该 Property ID 的实际对象属性绑定；不假设 Property ID 一定全局唯一 | 返回实际匹配绑定 |
 | value + object_type_id | object_type_id = ot_device | 该 ObjectType 下的全部 Property | 返回该对象下匹配绑定 |
@@ -1113,7 +1107,9 @@ GaussVector 中父记录保存 property_bindings JSONB，绑定过滤使用 JSON
 
 ~~~sql
 SELECT
-    value_key,
+    enum_type_id,
+    enum_value_id,
+    enum_type_name,
     value,
     defaultDataValue,
     property_bindings,
@@ -1127,7 +1123,7 @@ LIMIT :topK;
 
 ~~~sql
 SELECT
-    value_key,
+    enum_identity,
     value,
     defaultDataValue,
     property_bindings,
@@ -1193,9 +1189,9 @@ WHERE
 
 - 无绑定过滤时，直接执行全本体 Dense ANN；
 - 有绑定过滤时，优先验证当前 GaussVector 版本及索引类型能否将 JSONB/标量过滤有效下推到 ANN 执行计划；必须通过 EXPLAIN 和压测确认，不能仅凭 SQL 同时包含 WHERE 和 ORDER BY 就认定过滤已在 ANN 阶段生效；
-- 若 GsIVFFLAT 路径不能稳定返回过滤范围内的 TopK，采用“先通过 JSONB GIN / 标量条件过滤出合格 value_key，再在合格父记录集合内按 COSINE 距离排序”的两阶段方案，避免全局 TopK 后过滤造成候选不足；
+- 若 GsIVFFLAT 路径不能稳定返回过滤范围内的 TopK，采用“先通过 JSONB GIN / 标量条件过滤出合格 enum_identity，再在合格父记录集合内按 COSINE 距离排序”的两阶段方案，避免全局 TopK 后过滤造成候选不足；
 - 当过滤后候选集合较大、精确排序成本不可接受时，可将每个对象属性对映射为本体内稳定编号，由绑定列表同步派生 binding_ids BIGINT[]，评估支持标量过滤的 GsDiskANN 混合索引。该列只是过滤加速冗余列，不能替代 property_bindings 作为归属事实源；
-- 所有路径均以 value_key 为唯一召回身份；不得把 JSONB 数组展开为多行后再执行 ANN TopK。
+- 所有路径均以 enum_identity 为唯一召回身份；不得把 JSONB 数组展开为多行后再执行 ANN TopK。
 
 #### 2.4.7.5 OpenSearch 查询实现
 
@@ -1221,6 +1217,7 @@ OpenSearch 中 property_bindings 必须映射为 nested，其 ID 字段使用 ke
         }
       ],
       "filter": [
+        {"term": {"enum_type_id": "dtmi.65313863.enum.6434336231306439.1"}},
         {
           "nested": {
             "path": "property_bindings",
@@ -1285,9 +1282,9 @@ flowchart TD
     R --> F[生成统一过滤条件]
     F --> D[GaussVector Dense Recall]
     F --> L[OpenSearch Keyword Fuzzy Recall]
-    D --> DK[按 value_key 去重并生成 Dense Rank]
-    L --> LK[按 value_key 去重并生成 Lexical Rank]
-    DK --> E[按 value_key 对齐唯一父记录]
+    D --> DK[按 enum_identity 去重并生成 Dense Rank]
+    L --> LK[按 enum_identity 去重并生成 Lexical Rank]
+    DK --> E[按 enum_identity 对齐唯一父记录]
     LK --> E
     E --> X[按查询作用域展开匹配绑定]
     X --> G[按 object_type_id + property_id 分组]
@@ -1300,7 +1297,7 @@ flowchart TD
 1. 将输入的 value 规范化，生成与索引构建一致的 Dense Embedding 输入；原始输入仍保留用于 Keyword Fuzzy；
 2. 将 Property / ObjectType 名称提示链接为确定性 ID，形成 bindingFilters；defaultDataValue 形成独立的父级精确过滤条件；没有作用域提示时不构造绑定过滤；
 3. GaussVector 执行 Dense 检索，OpenSearch 执行 Keyword/Fuzzy 检索；两路使用相同的父级过滤和绑定过滤语义；
-4. 每个通道先按 value_key 去重，再确定唯一枚举值的通道内 rank。同一个值被多少个对象属性引用，都只产生一个父记录 rank；
+4. 每个通道先按 enum_identity 去重，再确定唯一枚举值的通道内 rank。同一个值被多少个对象属性引用，都只产生一个父记录 rank；
 5. 根据查询作用域展开绑定：有绑定过滤时只展开匹配绑定；Value-only 时展开父记录中的全部绑定；
 6. 父记录的通道 rank 投影到其合法绑定候选，绑定按 (object_type_id, property_id) 归属分组，沿用 §4.3 的 SearchHit 结构和 §4.3.2 通道内去重；
 7. 同一 Property 在同一通道内只保留一次 rank，并保留其余命中作为 supporting_hits；一个父值的多个绑定不会重复增加该父值的通道 rank 或分数；
@@ -1311,9 +1308,9 @@ flowchart TD
 
 | 阶段 | 去重键 | 目的 |
 |---|---|---|
-| 物理父记录 | value_key | 同一本体同一规范值只存一条记录、一份向量、一个 OpenSearch 父文档 |
-| 单通道父记录召回 | channel + value_key | 同一值在一个通道只占一个 TopK rank |
-| 绑定展开 | value_key + object_type_id + property_id | 保留同一值的所有不同对象属性归属，同时消除重复绑定 |
+| 物理父记录 | enum_identity | 同一本体同一规范值只存一条记录、一份向量、一个 OpenSearch 父文档 |
+| 单通道父记录召回 | channel + enum_identity | 同一值在一个通道只占一个 TopK rank |
+| 绑定展开 | enum_identity + object_type_id + property_id | 保留同一值的所有不同对象属性归属，同时消除重复绑定 |
 | Property 候选融合 | semantic_unit_id + channel + object_type_id + property_id | 沿用 §4.3.2，避免同一属性候选在一个通道重复计分 |
 
 #### 2.4.7.7 返回结构与 defaultDataValue 约束
@@ -1322,8 +1319,10 @@ flowchart TD
 
 ~~~json
 {
-  "valueKey": "sha256-value-key",
-  "canonicalValue": "华为",
+  "enumTypeId": "dtmi.65313863.enum.6434336231306439.1",
+  "enumTypeName": "AccountClassEnum",
+  "enumValueId": "dtmi.65313863.enumVal.6565396434663637.1",
+  "canonicalValue": "Normal account",
   "defaultDataValue": "0",
   "matchedBindings": [
     {
@@ -1344,19 +1343,20 @@ flowchart TD
 
 约束：
 
-- canonicalValue 与 defaultDataValue 均为父记录字段，二者一一绑定；
+- canonicalValue 与 defaultDataValue 均为父记录字段，defaultDataValue 与 (enum_type_id, enum_value_id) 这一 EnumValue 身份绑定；
 - defaultDataValue 是该枚举值对应的数据库原始值，所有引用该 value 的对象属性共享同一个编码；
 - matchedBindings[] 只返回对象属性 ID/name，不重复携带 defaultDataValue；
 - Normalizer 展开为 Property 级 Enum SearchHit 时，可以将父记录 defaultDataValue 复制到每个 SearchHit，供后续 ValueLink 使用；该复制只是检索结果投影，不代表它存储在绑定元素中；
 - 同一规范 value 的不同来源行若出现不同 defaultDataValue，视为数据一致性冲突，阻止该值写入或阻止新 Generation 发布，不允许按属性分别存码；
 - 对一个值的所有引用进行展开时，返回所有合法绑定；若绑定数超过接口响应保护阈值，应采用分页/分批回传或显式标记，不得静默按 TopK 截断绑定列表；
-- Value-only 查询可能返回同一 canonicalValue 对应的多个 Property 候选，这是合法结果，不应因值相同而合并掉不同归属。
+- Value-only 查询可能返回同一 canonicalValue 对应的多个 EnumType / Property 候选，这是合法结果；不同 enum_identity 不应因 value 文本相同而合并。
 
 #### 2.4.7.8 验收用例
 
 | 用例 | 输入 | 预期 |
 |---|---|---|
-| 全局 Value-only | value=华为 | Dense / Lexical 各只召回一条“华为”父记录；返回该值的全部绑定和唯一 defaultDataValue |
+| 全局 Value-only | value=Normal account | 若多个 EnumType 存在同名值，分别返回各自父记录、编码和绑定；每个父记录只占一个 TopK 名额 |
+| EnumType 过滤 | value=Normal account, enum_type_id=AccountClassEnum.id | 只返回指定 EnumType 下的 EnumValue |
 | Property 名称提示 | value=华为, property=brand | Property 名称先解析 ID，再仅返回对应绑定；同名 Property 多归属时保留多个候选 |
 | Property ID 过滤 | value=华为, property_id=p_brand | 返回引用该 Property ID 的所有实际绑定，不产生不存在的 ObjectType/Property 组合 |
 | ObjectType ID 过滤 | value=华为, object_type_id=ot_device | 返回 Device 下引用“华为”的所有属性绑定 |
@@ -1384,60 +1384,57 @@ DuplicateParentHitRate
 其中 FilteredTopK Fill Rate 用于验证带归属过滤时能否在过滤范围内返回足量唯一值；BindingExpansionCompleteness 用于验证父记录召回后是否完整带回全部合法对象属性引用；Parent-level defaultDataValue Consistency 用于验证同一规范值的所有来源行与两端索引中的父级编码一致。
 
 
-### 2.4.8 JSONB 绑定存储的性能分析与测试方案
+### 2.4.8 JSONB 绑定存储与 EnumType 过滤的性能分析和测试方案
 
-本节针对 property_bindings 采用 JSONB 扁平数组存储对象属性归属的设计，评估其对 GaussVector 入库、GIN 索引、Dense 过滤检索，以及 OpenSearch Nested 索引、Keyword 检索和结果回传的影响。性能结论必须通过目标环境的执行计划和压测数据得出，不能仅凭 JSONB / Nested 的数据结构推断索引一定生效。
+本节评估 property_bindings 采用 JSONB 扁平数组后，对 GaussVector 入库、GIN 索引、Dense 过滤检索，以及 OpenSearch Nested 索引、关键词检索和绑定回传的性能影响；同时评估新增 EnumType 父级字段和复合身份 (enum_type_id, enum_value_id) 的过滤成本。性能结论必须以目标环境执行计划和压测结果为准。
 
 #### 2.4.8.1 性能分析对象与关键变量
 
-定义统一的数据规模：
-
 | 符号 | 含义 | 统计口径 |
 |---|---|---|
-| S | 来源记录数 | CSV / MinIO 中原始 Enum Value 来源行数 |
-| N | 唯一枚举值数 | 按 value_key 去重后的父记录数，也是向量数 |
-| M | 对象属性绑定总数 | 所有父记录 property_bindings[] 元素数量之和 |
-| B_avg | 平均绑定数 | M / N |
-| B_p95 | 绑定数 P95 | 单个父记录绑定数的 P95 |
-| B_max | 最大绑定数 | 单个父记录的最大绑定数 |
-| D | 去重比例 | 1 - N / S，用于观察多来源重复值聚合程度 |
-| F | 过滤选择率 | 满足对象属性归属过滤的父记录数 / N |
+| S | 来源记录数 | 原始 EnumValue 来源行数 |
+| N | 唯一 EnumValue 父记录数 | distinct (enum_type_id, enum_value_id)，也是向量数 |
+| T | EnumType 数量 | 当前 Generation 不同 enum_type_id 数量 |
+| M | 绑定总数 | 所有父记录 property_bindings[] 元素数量之和 |
+| B_avg / B_p95 / B_max | 每个父记录绑定数 | 平均值、P95、最大值 |
+| D | 聚合比例 | 1 - N / S，反映同一 EnumValue 多来源归并程度 |
+| F_type | 类型过滤选择率 | 指定 enum_type_id 命中的父记录数 / N |
+| F_binding | 绑定过滤选择率 | 满足对象属性条件的父记录数 / N |
+| F_combined | 组合过滤选择率 | 同时满足 EnumType 与绑定条件的父记录数 / N |
 
-需要同时关注 N 和 M，不能只用父记录行数评估容量。JSONB 方案的主要数据规模由唯一值父记录数 N 决定，但绑定数组的序列化、GIN 索引项和 OpenSearch Nested 子文档规模会随 M 增长。
+必须同时关注 N、T、M。父记录规模由唯一 EnumValue 身份数 N 决定；JSONB 序列化、GIN 索引项和 OpenSearch Nested 子文档规模随 M 增长；EnumType 分布及 F_type 影响父级标量过滤选择率。
 
-**GaussVector / GaussDB 的主要成本：**
+**GaussVector / GaussDB 成本分析：**
 
-1. **JSONB 聚合成本**：来源行按 value_key 分组，逐条合并并去重 (object_type_id, property_id)。单个父记录的绑定越多，聚合、排序、JSONB 序列化和单行写入的数据量越大。
-2. **GIN 索引成本**：GIN 为 JSONB 中的键和值建立倒排索引，能够辅助 @> 等包含查询，但会增加全量索引构建时间、磁盘占用以及 INSERT / UPDATE / DELETE 的维护成本。索引项规模与绑定元素及字段数量相关，实际增长比例需要实测。
-3. **高扇出更新成本**：更新一个父记录中的单个绑定，仍需要重建并写入该父记录的 JSONB 数组，同时维护对应 GIN 索引；不会只更新数组中的一个独立物理元素。高扇出父记录还可能形成行锁竞争、TOAST / WAL 写放大和 MVCC 膨胀。
-4. **ANN 过滤成本**：GsIVFFLAT 的向量索引与 JSONB GIN 是不同访问路径。SQL 同时包含 JSONB 条件和向量距离排序，不代表优化器一定能在 ANN TopK 前完成 JSONB 过滤。必须通过 EXPLAIN / EXPLAIN ANALYZE 确认实际执行路径。
-5. **双索引维护成本**：父记录写入 GaussVector 和 OpenSearch 时，都需要携带完整绑定数组；增加一个绑定可能触发父记录级 JSONB 更新和 OpenSearch 父文档重写。
+1. **复合身份聚合**：来源按 (enum_type_id, enum_value_id) 分组，再合并去重 (object_type_id, property_id)；不能按 normalized(value) 全局分组。
+2. **类型过滤**：enum_type_id 是父级标量字段，复合主键 (enum_type_id, enum_value_id) 可支持类型前缀查找；需要实测其与 JSONB GIN、ANN 的组合执行计划。
+3. **GIN 维护**：GIN 为 JSONB 键和值建立倒排索引，可辅助 @>，但增加全量构建时间、磁盘占用和 INSERT / UPDATE / DELETE 成本。
+4. **高扇出更新**：更新单个绑定仍需重建父记录 JSONB 数组并维护 GIN；可能产生行锁竞争、TOAST / WAL 写放大和 MVCC 膨胀。
+5. **ANN 过滤**：GsIVFFLAT、JSONB GIN 和复合主键 B-tree 是不同访问路径；SQL 同时包含标量、JSONB 和向量排序，不代表优化器会在 ANN TopK 前完成所有过滤。
+6. **双端写入**：GaussVector 和 OpenSearch 都携带完整父级类型信息与绑定列表；增加一个绑定可能触发父记录更新和 OpenSearch 父文档重写。
 
-GaussDB 集中式 V2.0-10.x 文档列出 JSONB GIN 的 jsonb_ops 与 jsonb_hash_ops 两种操作符类：前者支持 @>、?、?&、?|，后者仅支持 @>。当前 Enum 归属过滤主要使用 @>，因此两者都应纳入对比测试；最终采用哪一种，以目标数据库版本的执行计划、索引大小和写入开销为准，不能直接假定 jsonb_hash_ops 一定更快或更小。
+GaussDB 集中式 V2.0-10.x 文档列出 jsonb_ops 与 jsonb_hash_ops 两种 JSONB GIN 操作符类：前者支持 @>、?、?&、?|，后者仅支持 @>。当前主要使用 @>，两者均纳入对照，以目标版本的执行计划、索引大小和写入开销决定选型。
 
-**OpenSearch Nested 的主要成本：**
+**OpenSearch Nested 成本分析：**
 
-1. property_bindings 使用 nested 保证 object_type_id 与 property_id 在同一个绑定元素内匹配，避免普通扁平字段交叉组合造成误命中；
-2. OpenSearch 会将每个 Nested 元素作为独立的隐藏 Lucene 文档索引。若父记录数为 N、绑定总数为 M，Nested 相关 Lucene 文档规模约为 N + M，还需考虑其他内部文档及删除段合并；
-3. Nested 查询需要在子文档和父文档之间执行关联，绑定数量、过滤选择率、OR 条件组数都会影响查询成本；
-4. inner_hits 会额外检索匹配的 Nested 元素；若从 Nested _source 提取对象，可能需要解析父文档 Source。应分别测试关闭 inner_hits、仅返回命中绑定和返回父记录完整绑定列表的耗时；
-5. 对高扇出父记录，完整返回 property_bindings[] 会增加 Source 解析、网络传输、反序列化和下游 JSON 组装开销。
+1. 每个 Nested 元素作为独立隐藏 Lucene 文档索引；父记录数为 N、绑定总数为 M 时，Nested 相关文档规模约为 N + M；
+2. Nested 查询需要关联子文档与父文档；enum_type_id 父级 term、过滤选择率、绑定数量和 OR 条件组数都会影响查询成本；
+3. inner_hits 额外检索命中绑定；完整回传 property_bindings[] 还会增加 Source 解析、网络传输和 JSON 组装开销；
+4. enum_type_id / enum_value_id 为 keyword 父字段，enum_type_name 为 keyword + text，分别承担精确过滤、身份对齐和名称召回。
 
 #### 2.4.8.2 索引方案对照组
 
-性能测试必须保留可比较的基线，避免只测试最终方案而无法判断 JSONB 扁平化的收益和代价。
+| 编号 | 方案 | 测试目的 |
+|---|---|---|
+| G0 | GaussVector 复合主键 + 向量索引，不建 JSONB GIN | 类型过滤和无归属过滤基线 |
+| G1 | property_bindings GIN jsonb_ops | 通用 JSONB 包含过滤 |
+| G2 | property_bindings GIN jsonb_hash_ops | 主要使用 @> 时的空间、查询和写入对比 |
+| G3 | 派生 binding_pair_ids BIGINT[] + GsDiskANN | 对象属性归属的向量标量混合过滤 |
+| G4 | 绑定映射表 (enum_type_id, enum_value_id, object_type_id, property_id) + 组合 B-tree | JSONB 与关系型归属索引的性能参照 |
+| O1 | OpenSearch enum_type_id keyword + nested property_bindings | 类型与归属标准查询 |
+| O2 | O1 + inner_hits / 完整父级 _source | 绑定回传成本对照 |
 
-| 编号 | 存储 / 索引方案 | 测试目的 | 定位 |
-|---|---|---|---|
-| G0 | GaussVector 仅建向量索引，不建 JSONB GIN | 获取无归属过滤及 JSONB 全表扫描基线 | 对照组 |
-| G1 | property_bindings 建 GIN jsonb_ops | 测量通用 JSONB GIN 的过滤能力、空间和写入成本 | 候选方案 |
-| G2 | property_bindings 建 GIN jsonb_hash_ops | 针对当前主要使用 @> 的场景，比较索引大小、过滤耗时和写入开销 | 优先对照 |
-| G3 | 派生 binding_pair_ids BIGINT[]，评估 GsDiskANN 向量标量混合索引 | 验证对象属性归属条件能否在向量索引内部完成过滤 | 可选优化方案 |
-| G4 | 独立绑定映射表 (value_key, object_type_id, property_id)，建立组合 B-tree 索引 | 对比 JSONB 方案与关系型归属索引的过滤性能、写入成本和存储开销 | 仅作性能参照，不改变当前主模型 |
-| O1 | OpenSearch nested property_bindings | 获取符合归属语义的标准 Nested 查询性能 | 主方案 |
-| O2 | O1 + inner_hits / 完整父级 _source | 分析命中绑定回传和完整绑定展开的额外成本 | 回传对照 |
-
-GaussDB 建议对照的 GIN 建索引语句如下，具体语法和操作符类以目标版本为准：
+GIN 对照 DDL（以目标版本支持的语法为准）：
 
 ~~~sql
 CREATE INDEX idx_enum_bindings_ops
@@ -1449,50 +1446,48 @@ ON t_oag_enum_{ontology_id}
 USING GIN (property_bindings jsonb_hash_ops);
 ~~~
 
-G3 中的 binding_pair_ids 是从 property_bindings[] 派生的过滤加速字段，不是新的归属事实源。每个 (object_type_id, property_id) 组合通过本体内稳定映射转换为唯一整数 ID；ObjectType-only / Property-only 查询先从本体元数据解析为对应的 pair ID 集合，再使用数组重叠过滤，不能将 object_type_ids[] 与 property_ids[] 分别过滤后做 AND，否则仍可能发生跨绑定误匹配。
-
-GaussDB 当前集中式 V2.0-10.x 的 GsDiskANN 混合索引文档说明，其支持向量字段与标量字段联合过滤，最多支持 2 个数组标量字段，数组元素个数建议不超过 128；查询条件只有满足索引支持的字段类型和操作符约束，才能在混合索引内过滤，否则可能退化为索引后过滤。因此 G3 必须验证目标版本、字段类型、数组长度分布和执行计划；B_max 明显超过建议范围时，不应把该方案作为默认路径。
-
-G4 只用于建立性能参照：它可以通过 (object_type_id, property_id) 组合索引快速定位 value_key，但会额外维护绑定行、增加写入和一致性管理成本。测试结果用于判断 JSONB 方案在当前数据规模下是否合适，不代表默认改为关系表。
+复合主键 (enum_type_id, enum_value_id) 作为类型前缀过滤基线；若执行计划未利用该索引，再单独评估 enum_type_id B-tree，避免冗余索引。G3 的 pair ID 必须由 (object_type_id, property_id) 整体映射，不得拆成两个独立数组交叉过滤；EnumType 仍使用父级 enum_type_id 条件。GsDiskANN 对数组标量字段数量、元素数量和操作符的限制必须在目标版本实测。G4 仅作为性能参照，不代表默认改为关系表。
 
 #### 2.4.8.3 测试数据规模与分布
 
-测试数据使用与生产一致的 1024 维向量、相同 Embedding 模型、相同字段长度范围和相同 normalized(value) 规则。测试数据需要同时包含均匀分布和高频值长尾分布，避免仅用均匀随机数据低估热点父记录的更新竞争。
+测试使用生产一致的 1024 维向量、Embedding 模型、字段长度和 normalized(value) 规则，并覆盖相同 value 跨 EnumType 重名的情况。
 
-| 维度 | 建议测试档位 | 目的 |
-|---|---|---|
-| 唯一枚举值 N | 1 万、10 万、50 万、100 万、200 万 | 覆盖当前 GsIVFFLAT 适用规模范围及规模增长趋势 |
-| 平均绑定数 B_avg | 1、5、20、64、128 | 观察父记录绑定数组增长对写入、过滤和回传的影响 |
-| 高扇出压力档 | B_max = 128、256；另取生产实际最大值 | 识别长尾父记录的 JSONB、Nested 和数组过滤开销 |
-| 总绑定数 M | 由 N × B_avg 计算，并记录实际去重后的精确数量 | 评估 GIN 索引项与 Nested 子文档规模 |
-| 过滤选择率 F | 0.1%、1%、10%、50%、80% | 对比高选择性、低选择性归属过滤的执行计划 |
-| OR 条件组数 | 1、5、20 组对象属性条件 | 验证多组归属候选对查询耗时的影响 |
-| 查询 TopK | 10、20、50 | 观察候选数量与响应耗时 |
-| 数据分布 | 均匀分布、Zipf 长尾、少量高扇出热点值 | 验证热点值和绑定倾斜场景 |
+| 维度 | 建议测试档位 |
+|---|---|
+| 唯一 EnumValue 父记录 N | 1 万、10 万、50 万、100 万、200 万 |
+| EnumType 数量 T | 10、50、100、500、1000 |
+| 平均绑定数 B_avg | 1、5、20、64、128 |
+| 最大绑定数 B_max | 128、256、生产实际最大值 |
+| 绑定总数 M | N × B_avg 估算，并记录实际去重数量 |
+| F_type | 0.1%、1%、10%、50%、80% |
+| F_binding | 0.1%、1%、10%、50%、80% |
+| F_combined | 0.1%、1%、10%、50% |
+| OR 条件组数 | 1、5、20 |
+| TopK | 10、20、50 |
+| 分布 | 均匀、Zipf 长尾、热点 EnumType、高扇出热点值 |
 
-不要求对所有维度做全笛卡尔积。先以 N=10万 / 100万、B_avg=1 / 5 / 20 / 64 建立主矩阵，再对 N=200万 和 B_max=128 / 256 做容量压力测试。测试报告必须记录 N / M / B_avg / B_p95 / B_max / F，不能只报告总行数。
+主矩阵先以 N=10万 / 100万、T=10 / 100、B_avg=1 / 5 / 20 / 64 建立，再对 N=200万、T=500 / 1000、B_max=128 / 256 做容量压力测试，不做所有维度全笛卡尔积。报告记录 N / T / M / B_avg / B_p95 / B_max / F_type / F_binding。
 
-#### 2.4.8.4 入库与索引构建性能测试
+#### 2.4.8.4 入库与索引构建测试
 
-**A. 全量构建测试**
-
-对比两种索引创建顺序：
+**全量构建对照：**
 
 | 方案 | 执行顺序 | 重点观察 |
 |---|---|---|
-| A1：先建索引再 Bulk | 建表 → 创建 GIN / 向量索引 → 批量写入 | 索引持续维护对写入吞吐和 WAL 的影响 |
-| A2：先 Bulk 后建索引 | 建表 → 批量写入父记录 → 创建 GIN / GsIVFFLAT 索引 → OpenSearch Refresh / Segment Merge → 校验发布 | 全量导入吞吐与离线建索引时间 |
+| A1 先建索引再 Bulk | 建表、复合主键、GIN / 向量索引，再批量写入 | 索引持续维护对吞吐和 WAL 的影响 |
+| A2 先 Bulk 后建索引 | 按复合身份聚合写入，再创建 GIN / GsIVFFLAT，OpenSearch Bulk 后 Refresh / Merge | 全量导入和离线建索引总耗时 |
 
-全量构建必须拆分记录以下阶段耗时：
+全量构建拆分：
 
 ~~~text
 T_full_build
 = T_source_read
-+ T_validate_normalize
-+ T_group_by_value_key
++ T_validate_enum_type_and_value_ids
++ T_group_by_enum_identity
 + T_binding_merge_deduplicate
++ T_parent_text_merge
 + T_jsonb_serialize
-+ T_embedding_unique_values
++ T_embedding_unique_enum_values
 + T_gauss_parent_write
 + T_gauss_gin_build
 + T_gauss_vector_index_build
@@ -1501,185 +1496,114 @@ T_full_build
 + T_verify_publish
 ~~~
 
-关键约束和观测项：
+记录 sourceRows/s、uniqueEnumValues/s、bindingPairs/s；Embedding 调用次数应等于 N 量级，而不是 S 或 M。相同 value 跨 EnumType 分别生成向量；同一 enum_identity 的多个 Property 引用只生成一份向量。分别统计 ID 校验、复合身份聚合、JSONB 序列化、父记录写入、GIN / 向量索引构建、OpenSearch Nested Bulk / Refresh / Merge 耗时，以及表、主键、GIN、向量索引大小、TOAST、WAL、CPU、内存、磁盘 IO。
 
-- Embedding 调用次数应与唯一值数 N 对应，而不是与来源行数 S 或绑定数 M 对应；同一个 value 的多个引用不得重复生成向量；
-- 记录 sourceRows/s、uniqueValues/s、bindingPairs/s，区分“来源行处理吞吐”和“最终唯一父记录写入吞吐”；
-- 分别记录 JSONB 聚合、数组去重排序、序列化、Gauss 父记录写入、GIN 构建、向量索引构建、OpenSearch Nested Bulk 的耗时；
-- 对比 G1 jsonb_ops 与 G2 jsonb_hash_ops 的索引构建耗时、索引尺寸、过滤查询性能和写入吞吐；
-- 对比 A1 与 A2 的总构建耗时及在线查询可用性；全量 Staging Generation 优先评估 A2，增量写入则必须测量已有索引的持续维护成本；
-- OpenSearch 同时记录父文档数、Nested 子文档数、_cat/indices 的 docs.count、索引大小、Segment 数和 Merge 耗时；父文档数应通过 _count 等父级文档口径统计，不能把 Nested 子文档计入唯一值数量；
-- 记录 Gauss 表大小、TOAST 大小（若使用）、GIN 索引大小、向量索引大小、WAL 增量、CPU、内存峰值、磁盘读写和锁等待。
+**增量写入与更新：**
 
-**B. 增量写入与更新测试**
-
-| 场景 | 操作 | 重点观察 |
+| 场景 | 操作 | 观测点 |
 |---|---|---|
-| B1 | 新增一个此前不存在的 value_key，绑定数为 1 | 首次父记录插入、向量生成和索引写入耗时 |
-| B2 | 对已有父记录新增一个绑定 | JSONB 重组、GIN 增量维护、OpenSearch 父文档更新耗时 |
-| B3 | 对已有父记录删除一个绑定 | JSONB 重写、GIN 删除维护和 OpenSearch 更新耗时 |
-| B4 | 对高扇出父记录连续增加 / 删除绑定 | B_avg / B_max 对单次更新耗时和写放大的影响 |
-| B5 | 多线程同时更新同一个 value_key | 父记录行锁等待、冲突重试和最终绑定集合正确性 |
-| B6 | 多线程更新不同 value_key | 并发写入吞吐及连接池、GIN 写入竞争 |
-| B7 | 相同 Chunk 重放、重复 UPSERT / DELETE | 幂等性、重复绑定数和重复父记录数 |
-| B8 | 绑定名称变化但 ID 不变 | 是否只更新归属快照，是否错误触发 Embedding 重算 |
+| B1 | 新增一个不存在的 (enum_type_id, enum_value_id) | 首插、向量生成和索引写入耗时 |
+| B2 / B3 | 对已有身份新增 / 删除绑定 | JSONB 重组、GIN 维护、OpenSearch 父文档重写 |
+| B4 | 对高扇出父记录连续增删绑定 | B_avg / B_max 与写放大 |
+| B5 | 并发更新同一身份 | 复合键冲突、行锁等待、重试和最终一致性 |
+| B6 | 并发更新不同身份 | 并发吞吐和索引写入竞争 |
+| B7 | 相同 Chunk 重放 | 幂等性、重复绑定和重复父记录 |
+| B8 | EnumType name / display / description 变化 | 类型下相关向量重算和全文刷新 |
+| B9 | Property / ObjectType 名称变化但 ID 不变 | 仅更新绑定快照，不应重算向量 |
+| B10 | 相同 value 出现在不同 EnumType | 必须形成不同父记录和向量 |
 
-增量性能需要额外统计：
+增量统计 binding_upsert_duration、binding_delete_duration、parent_jsonb_rebuild_duration、parent_row_lock_wait_duration、gin_maintenance_duration、opensearch_parent_reindex_duration、embedding_recompute_count、write_amplification_bytes 和 enum_type_metadata_refresh_duration。绑定变化导致的存储写放大与向量重算必须分开统计。
 
-~~~text
-binding_upsert_duration
-binding_delete_duration
-parent_jsonb_rebuild_duration
-parent_row_lock_wait_duration
-gin_maintenance_duration
-opensearch_parent_reindex_duration
-embedding_recompute_count
-write_amplification_bytes
-retry_and_replay_count
-~~~
+#### 2.4.8.5 GaussVector JSONB / EnumType 过滤与 Dense 性能测试
 
-特别验证：单个绑定变化时，父记录 JSONB 数组和 OpenSearch Nested 父文档都可能发生整体重写；只有公共向量输入发生变化时才重新 Embedding。需要将“绑定更新导致的存储写放大”和“向量重算次数”分开统计。
-
-#### 2.4.8.5 GaussVector JSONB 过滤与 Dense 检索性能测试
-
-**A. JSONB GIN 过滤测试**
-
-针对以下条件分别执行 SQL：
+**A. 标量和 JSONB 过滤**
 
 ~~~sql
--- 仅按 ObjectType ID 过滤
-SELECT value_key
+-- EnumType 精确过滤
+SELECT enum_type_id, enum_value_id
 FROM t_oag_enum_{ontology_id}
-WHERE property_bindings @> '[{"object_type_id":"ot_device"}]'::jsonb;
+WHERE enum_type_id = :enum_type_id;
 
--- 仅按 Property ID 过滤
-SELECT value_key
-FROM t_oag_enum_{ontology_id}
-WHERE property_bindings @> '[{"property_id":"p_brand"}]'::jsonb;
-
--- ObjectType ID + Property ID 在同一个绑定元素内联合过滤
-SELECT value_key
+-- ObjectType + Property 在同一 JSONB 元素内过滤
+SELECT enum_type_id, enum_value_id
 FROM t_oag_enum_{ontology_id}
 WHERE property_bindings @>
       '[{"object_type_id":"ot_device","property_id":"p_brand"}]'::jsonb;
+
+-- EnumType + ObjectType + Property 联合过滤
+SELECT enum_type_id, enum_value_id
+FROM t_oag_enum_{ontology_id}
+WHERE enum_type_id = :enum_type_id
+  AND property_bindings @>
+      '[{"object_type_id":"ot_device","property_id":"p_brand"}]'::jsonb;
 ~~~
 
-每组查询分别在 G0、G1、G2 下执行，记录：
+G0 / G1 / G2 对比记录 EXPLAIN ANALYZE 是否使用复合主键 B-tree、GIN / Bitmap Index Scan，估算与实际行数偏差、扫描父记录数、Buffer / Heap Fetch、P50 / P95 / P99、CPU、逻辑读 / 物理读、索引大小及增删改吞吐。低选择率应验证索引是否减少扫描；高选择率允许优化器选择顺序扫描。
 
-- EXPLAIN ANALYZE 中是否实际使用 GIN / Bitmap Index Scan；
-- 估算行数与实际行数偏差；
-- 扫描父记录数、过滤前后行数、Heap Fetch / Buffer 命中情况；
-- 查询 P50 / P95 / P99、CPU、逻辑读和物理读；
-- GIN 索引大小、索引构建时间、插入 / 更新 / 删除吞吐；
-- 不同 F、不同 B_avg / B_max、不同 OR 条件组数下的性能变化。
+**B. Dense 过滤检索对照：**
 
-选择率较低时应验证 GIN 能否有效减少父记录扫描；选择率较高时，优化器可能选择顺序扫描，不应机械要求所有查询都必须走 GIN。需要记录实际执行计划，并以总耗时和资源消耗判断优劣。
-
-**B. Dense 过滤检索对照**
-
-至少比较以下四条路径：
-
-| 编号 | 检索路径 | 作用 |
+| 编号 | 路径 | 目的 |
 |---|---|---|
-| V1 | GsIVFFLAT 全局 ANN，不带绑定过滤 | 获取纯 Dense 基线 |
-| V2 | GsIVFFLAT 查询附加 JSONB @> 过滤 | 验证目标版本是否能在 ANN 召回过程中有效下推 JSONB 过滤 |
-| V3 | GIN 先筛选合格 value_key，再对候选集合按 COSINE 距离精确排序 | 获取过滤范围内的准确 TopK 基线，并评估两阶段检索成本 |
-| V4 | 派生 binding_pair_ids BIGINT[] + GsDiskANN 混合索引 | 验证标量数组过滤与向量检索能否在同一混合索引内完成 |
+| V1 | GsIVFFLAT 全局 ANN，不带过滤 | Dense 基线 |
+| V2 | GsIVFFLAT + enum_type_id + JSONB @> | 验证类型和归属过滤能否在 ANN 阶段下推 |
+| V3 | 复合主键 / GIN 先筛选 enum_identity，再精确 COSINE 排序 | 过滤范围内准确 TopK 基线 |
+| V4 | binding_pair_ids + GsDiskANN | 验证数组标量混合过滤 |
 
-V2 必须通过执行计划确认过滤实际发生的位置。如果 JSONB 过滤在 ANN TopK 之后才执行，则会产生候选不足；不能因为最终 SQL 带有 WHERE property_bindings @> ... 就认为已实现 ANN 前置过滤。
+若 V2 的过滤发生在 ANN TopK 之后，会造成候选不足；必须由执行计划确认。V3 先按父级 enum_type_id 和 / 或 GIN 过滤，再对候选身份精确排序。V4 的 pair ID 必须整体映射 (object_type_id, property_id)，不得拆开交叉过滤；数组长度和索引操作符限制按目标版本验证。
 
-V3 作为过滤范围内的精确排序基准，先用 GIN 得到合格父记录集合，再对这些记录执行 COSINE 排序并取 TopK。若过滤后候选集合很大，需要重点评估精确排序的 CPU 和耗时。
-
-V4 的 pair ID 必须由 (object_type_id, property_id) 整体映射而来，不能使用两个独立数组做交叉过滤。当前 GaussDB GsDiskANN 混合索引对数组标量字段数量和数组元素个数存在约束，必须按目标版本验证；高扇出数组超过建议规模时，应回退到 GIN 预过滤或 G4 绑定映射表路径。
-
-每条路径均需要计算：
+指标定义：
 
 ~~~text
-FilteredRecall@K
-= ANN 返回 TopK 与过滤范围内精确 TopK 的交集数量
-  / min(K, 过滤范围内可用唯一值数量)
+FilteredEnumRecall@K
+= ANN 返回 enum_identity 与同一过滤范围内精确 TopK 的交集数量
+  / min(K, 过滤范围内可用唯一 enum_identity 数量)
 
 FilteredTopKFillRate
-= 实际返回的唯一 value_key 数量
-  / min(K, 过滤范围内可用唯一值数量)
+= 返回的不同 enum_identity 数量
+  / min(K, 过滤范围内可用唯一 enum_identity 数量)
 
-UniqueParentHitRate
-= 去重后的 value_key 数量 / 原始命中数量
+UniqueEnumParentHitRate
+= 去重后的 enum_identity 数量 / 原始命中数量
 ~~~
 
-在过滤范围内可用唯一值数量不少于 K 时，目标 FilteredTopKFillRate 应达到 95% 以上；FilteredRecall@K 建议以 95% 作为初始调优目标，最终结合延迟预算、gsivfflat_probes / GsDiskANN 参数和业务准确率要求确定。所有 Recall 指标均以过滤范围内的精确 COSINE TopK 作为 Ground Truth，不能以全局 TopK 作为对照。
+Ground Truth 必须是在相同 enum_type_id / bindingFilters 范围内精确计算的 COSINE TopK；相同 value 跨 EnumType 的父记录分别计数。
 
-#### 2.4.8.6 OpenSearch Nested 索引与检索性能测试
+#### 2.4.8.6 OpenSearch Nested 性能测试
 
-**A. Nested 索引写入与容量**
+**索引写入与容量：** 按 N / T / M / B_avg / B_p95 / B_max 写入，记录 Bulk 吞吐、P95、Refresh、Segment Merge、索引大小、CPU、Heap、磁盘 IO、拒绝 / 重试；统计唯一父文档数与 Nested 子文档数；检查 index.mapping.nested_objects.limit 等约束。
 
-- 按相同的 N / M / B_avg / B_p95 / B_max 写入 O1；
-- 记录 Bulk 吞吐、Bulk P95、Refresh 耗时、Segment Merge 耗时、索引大小、CPU、Heap、磁盘 IO 和拒绝 / 重试次数；
-- 统计父文档数和 Nested 隐藏子文档数，确认 Nested 子文档规模随 M 增长；
-- 对高扇出父文档观察单文档大小、Nested 对象数量和写入失败情况；
-- 检查目标集群的 index.mapping.nested_objects.limit 等限制，不能仅通过提高限制掩盖单父文档过大的数据模型问题。
+**查询对照：**
 
-**B. Nested 查询对照**
-
-| 场景 | 查询方式 | 对比重点 |
+| 场景 | 查询 | 重点 |
 |---|---|---|
-| OQ1 | 仅父级 value / display / synonyms 关键词查询 | 无归属过滤基线 |
-| OQ2 | Nested 内仅过滤 object_type_id | ObjectType 单条件过滤 |
-| OQ3 | Nested 内仅过滤 property_id | Property 单条件过滤 |
-| OQ4 | 同一个 Nested bool.filter 同时过滤 ObjectType ID 和 Property ID | 精确对象属性归属过滤 |
-| OQ5 | 多组 Nested 条件 OR | 1 / 5 / 20 组过滤条件的成本 |
-| OQ6 | OQ4 不带 inner_hits | 仅返回父记录的检索成本 |
-| OQ7 | OQ4 带 inner_hits | 返回命中绑定证据的额外成本 |
-| OQ8 | 命中后读取完整父级 _source.property_bindings | 完整绑定回传、Source 解析和响应体大小成本 |
+| OQ1 | 父级 value / display / synonyms | 无过滤基线 |
+| OQ2 | 父级 enum_type_id term | EnumType 过滤 |
+| OQ3 / OQ4 | Nested 仅 object_type_id / 仅 property_id | 单条件归属 |
+| OQ5 | 同一个 Nested bool.filter 中 object_type_id + property_id | 双 ID 精确归属 |
+| OQ6 | enum_type_id term + Nested 双 ID | 类型与归属联合过滤 |
+| OQ7 | 多组 Nested OR | 1 / 5 / 20 组成本 |
+| OQ8 / OQ9 | 不带 / 带 inner_hits | 命中绑定证据开销 |
+| OQ10 | 完整 _source.property_bindings 回传 | Source 解析、网络和响应体成本 |
 
-每个场景分别测试 B_avg、B_max 和过滤选择率。Nested 查询的准确性必须验证 ObjectType ID 与 Property ID 来自同一个绑定元素；不得使用普通 object 或两个独立字段数组的 AND 查询作为准确性基线。
+Nested 查询必须验证 ObjectType ID 与 Property ID 来自同一绑定元素，EnumType 条件命中父级字段。inner_hits 只返回本次命中的绑定证据；Value-only 需要完整归属时单独测量父级 Source 回传，不得把 inner_hits.size 当作绑定总数。
 
-inner_hits 只用于本次命中的绑定证据，不作为完整绑定列表的默认回传方式。Value-only 查询需要返回完整归属时，单独测量父级 _source.property_bindings 的读取和传输成本；有明确绑定过滤时，优先只回传匹配绑定，避免将高扇出父记录的全部绑定无差别返回。
+#### 2.4.8.7 端到端压测方法
 
-#### 2.4.8.7 端到端压测组合与执行方法
-
-**在线检索组合：**
-
-~~~text
-Value-only:
-  Dense ANN + Keyword/Fuzzy + RRF
-
-Value + ObjectType:
-  JSONB / Nested ObjectType Filter
-  + Dense ANN + Keyword/Fuzzy + RRF
-
-Value + Property:
-  JSONB / Nested Property Filter
-  + Dense ANN + Keyword/Fuzzy + RRF
-
-Value + ObjectType + Property:
-  同一绑定元素内的双 ID 过滤
-  + Dense ANN + Keyword/Fuzzy + RRF
-
-Value + 多组 ObjectType/Property:
-  组内 AND、组间 OR
-  + Dense ANN + Keyword/Fuzzy + RRF
-~~~
-
-并发档位建议为 1、5、10、20、50；分别执行冷缓存和预热缓存测试。每个场景先预热 5 分钟，再持续采样 20 分钟，至少重复 3 轮；记录 QPS、P50 / P95 / P99、错误率和超时率。压测应分为三组：
-
-1. **纯查询压测**：不运行 Bulk Import，测量各存储方案的独立查询能力；
-2. **混合负载压测**：在线检索与全量 / 增量导入并行运行，验证在线优先级、连接池隔离和 Backpressure 是否生效；
-3. **高扇出专项压测**：固定 N，逐步增加 B_avg / B_max，观察 JSONB、GIN、Nested、回传响应体的退化拐点。
-
-每轮测试固定数据库规格、GaussDB / GaussVector 版本、OpenSearch 版本、分片与副本数、向量维度、Embedding 模型、Bulk 参数和索引参数。记录测试前后的索引状态；GsIVFFLAT / GsDiskANN 的参数和索引健康状态必须纳入报告，不能只报告 SQL 执行时间。
+覆盖 Value-only、Value + EnumType、Value + ObjectType / Property、Value + EnumType + ObjectType + Property、Value + defaultDataValue、Value + 多组绑定条件。并发档位 1、5、10、20、50；冷缓存与预热缓存分别执行；每场景预热 5 分钟、采样 20 分钟、至少 3 轮。分纯查询、在线检索与导入并行的混合负载、高扇出专项三类。固定数据库规格、版本、分片副本、向量维度、Embedding 模型、Bulk 和索引参数。
 
 #### 2.4.8.8 性能指标与验收标准
 
-**入库与容量指标：**
+**入库 / 容量指标：**
 
 ~~~text
 sourceRows/s
-uniqueValues/s
+uniqueEnumValues/s
+enumTypes
 bindingPairs/s
-jsonbMergeRows/s
+enumIdentityMergeDuration
 jsonbSerializeDuration
 gaussParentWriteDuration
+compositePrimaryKeyIndexSizeBytes
 ginIndexBuildDuration
 ginIndexSizeBytes
 vectorIndexBuildDuration
@@ -1690,21 +1614,21 @@ opensearchIndexSizeBytes
 parentRowUpdateDuration
 parentRowLockWaitDuration
 writeAmplificationBytes
-embeddingCallsPerUniqueValue
-heap / direct-memory peak
+embeddingCallsPerEnumIdentity
+enumTypeMetadataRefreshDuration
 CPU / memory / disk IO / WAL
 ~~~
 
 **在线检索指标：**
 
 ~~~text
+enumTypeFilterDuration
 jsonbFilterDuration
 jsonbFilterSelectivity
 ginIndexHitRatio
-denseRecallDuration
-filteredRecallAtK
+filteredEnumRecallAtK
 filteredTopKFillRate
-uniqueParentHitRate
+uniqueEnumParentHitRate
 nestedQueryDuration
 innerHitsDuration
 parentSourceFetchDuration
@@ -1718,35 +1642,37 @@ QPS / timeoutRate / errorRate
 
 **正确性验收：**
 
-- 同一本体同一规范 value 在 GaussVector 只有一条父记录、一个向量，在 OpenSearch 只有一个父文档；
-- 每个父记录的绑定集合与源数据按 (object_type_id, property_id) 去重后的集合完全一致，绑定丢失率和重复率均为 0；
-- 双 ID 过滤不存在跨绑定交叉匹配，错误对象属性组合的误命中率为 0；
-- defaultDataValue 在父记录级保持一致，不因绑定更新而出现不同编码；
-- Dense / Lexical 两个通道按 value_key 对齐，唯一父记录 TopK 不受绑定数量放大；
-- 增量重放、并发 UPSERT / DELETE 后，父记录、绑定集合和两端索引最终一致。
+- 同一 (enum_type_id, enum_value_id) 在 GaussVector 只有一条父记录、一份向量，在 OpenSearch 只有一个父文档；
+- 相同 value 跨 EnumType 保留独立父记录、独立向量和各自 defaultDataValue；
+- 同一身份的 value、defaultDataValue 和 EnumType 公共元数据一致；冲突记录不得发布；
+- 每个父记录的绑定集合与源数据去重后的 (object_type_id, property_id) 集合完全一致，绑定丢失率和重复率均为 0；
+- 双 ID 过滤不存在跨绑定交叉匹配，错误组合误命中率为 0；
+- Dense / Lexical 按 (enum_type_id, enum_value_id) 对齐；TopK 不按 value 文本去重，也不受绑定数量放大；
+- EnumType.defaultValue 必须引用 values[] 中已有 EnumValue，不得重复生成索引记录；
+- 并发 UPSERT / DELETE 和故障重放后，两端最终一致。
 
 **性能验收：**
 
-1. 对低选择率的 JSONB 归属查询，验证 GIN 是否被执行计划采用，并与无 GIN 基线比较；高选择率查询允许优化器选择顺序扫描；
-2. 对带过滤 Dense 检索，以过滤范围内精确 COSINE TopK 为 Ground Truth，初始要求 FilteredTopKFillRate >= 95%、FilteredRecall@K >= 95%；当可用唯一值不足 K 时按实际可用数量计算；
-3. OpenSearch Nested 查询必须在准确性不下降的前提下，记录不同绑定规模下的 P95 / P99 和索引容量变化；
-4. 全量构建、增量绑定更新和在线检索分别给出吞吐、延迟、资源和索引空间报告；混合负载下不得因 Bulk Import 挤占在线资源而违反项目已约定的在线服务目标；
-5. 绝对耗时阈值结合目标环境规格和在线服务预算确定，不用单机测试值替代生产 SLA。
+1. 低选择率的 EnumType / JSONB 查询验证复合主键和 GIN 的实际执行计划；高选择率允许顺序扫描；
+2. 带过滤 Dense 检索以相同过滤范围内精确 COSINE TopK 为 Ground Truth，初始目标 FilteredTopKFillRate >= 95%、FilteredEnumRecall@K >= 95%；
+3. OpenSearch Nested 查询记录不同 T / M / 绑定规模下的 P95 / P99 和索引容量；
+4. 全量构建、增量绑定更新、EnumType 元数据更新和在线检索分别给出吞吐、延迟、资源和空间报告；混合负载不得违反项目已约定的在线服务目标；
+5. 绝对耗时阈值结合目标环境规格和在线服务预算确定，不用单机值替代生产 SLA。
 
-**方案决策规则：**
+**方案决策：**
 
-| 测试结果 | 建议决策 |
+| 测试结果 | 建议 |
 |---|---|
-| GIN 可有效过滤，索引空间和写入开销可接受 | 保持 JSONB 父记录 + GIN 方案 |
-| 查询只使用 @>，jsonb_hash_ops 在目标版本上空间 / 查询 / 写入综合更优 | 选择 jsonb_hash_ops；若还需 ?、?&、?|，选择支持这些操作符的 jsonb_ops |
-| GsIVFFLAT + JSONB 过滤不能保证过滤范围内 TopK | 使用 GIN 预过滤 + 精确 COSINE 排序；必要时评估 GsDiskANN 混合索引 |
-| binding_pair_ids 的数组长度符合目标版本约束，且 GsDiskANN 混合过滤显著改善延迟 | 将其作为派生过滤加速字段，不替代 JSONB 归属事实源 |
-| 高扇出下 JSONB GIN 写放大或父记录锁竞争明显 | 对比 G4 绑定映射表，评估是否需要独立归属索引 |
-| OpenSearch Nested 查询或完整绑定回传成为瓶颈 | 优先减少无必要的 inner_hits / Source 回传；再评估父级 binding_pair_keys 等冗余精确过滤字段或独立绑定查询，不破坏 Nested 的归属正确性 |
+| GIN 过滤有效且写入、空间成本可接受 | 保持 JSONB 父记录 + GIN |
+| jsonb_hash_ops 在目标版本综合更优且只需 @> | 选择 jsonb_hash_ops；需要 ? / ?& / ?| 时选择 jsonb_ops |
+| EnumType 过滤主要命中复合主键前缀 | 不额外创建冗余 enum_type_id 索引 |
+| ANN 过滤不能保证过滤范围内 TopK | GIN / 标量预过滤 + 精确 COSINE；必要时评估 GsDiskANN |
+| 高扇出导致 GIN 写放大或行锁竞争明显 | 与 G4 绑定映射表对照 |
+| Nested 查询或完整绑定回传成为瓶颈 | 优先减少不必要的 inner_hits / Source 回传，再评估冗余过滤字段或独立绑定查询 |
 
-本节测试完成后，输出一份对照报告，至少包含：数据规模、索引方案、执行计划、索引大小、全量构建耗时、增量写入吞吐、各过滤选择率下的 P50 / P95 / P99、Filtered Recall@K、Filtered TopK Fill Rate、资源消耗和最终方案选择。未完成目标版本验证和实测前，G1 / G2 / G3 均属于候选索引策略，不将某一种操作符类或 ANN 过滤路径写成已验证的性能结论。
+测试报告至少包含 N / T / M、索引方案、执行计划、索引大小、全量构建耗时、增量吞吐、不同过滤选择率下的 P50 / P95 / P99、FilteredEnumRecall@K、FilteredTopKFillRate、资源消耗和最终方案选择。未完成目标版本验证和实测前，GIN 操作符类及 ANN 过滤路径均属于候选策略，不提前认定为性能最优。
 
-实现约束参考：[GaussDB JSONB 操作符与 GIN 操作符类](https://support.huaweicloud.com/intl/zh-cn/centralized-ref-v10-gaussdb/gaussdb-38-0052.html)、[GaussDB CREATE INDEX 与 GIN 支持](https://support.huaweicloud.com/intl/zh-cn/centralized-ref-v10-gaussdb/gaussdb-38-0258.html)、[GaussDB GsIVFFLAT](https://support.huaweicloud.com/intl/zh-cn/centralized-vector-devg-v10-gaussdb/gaussdb-80-0007.html)、[GaussDB GsDiskANN 向量标量混合索引](https://support.huaweicloud.com/intl/zh-cn/centralized-vector-devg-v10-gaussdb/gaussdb-80-0012.html)、[OpenSearch Nested 字段](https://docs.opensearch.org/latest/field-types/nested/) 和 [OpenSearch Inner Hits](https://docs.opensearch.org/latest/search-plugins/searching-data/inner-hits/)。
+实现参考：[GaussDB JSONB 操作符与 GIN](https://support.huaweicloud.com/intl/zh-cn/centralized-ref-v10-gaussdb/gaussdb-38-0052.html)、[GaussDB CREATE INDEX](https://support.huaweicloud.com/intl/zh-cn/centralized-ref-v10-gaussdb/gaussdb-38-0258.html)、[GaussDB GsIVFFLAT](https://support.huaweicloud.com/intl/zh-cn/centralized-vector-devg-v10-gaussdb/gaussdb-80-0007.html)、[GaussDB GsDiskANN 混合索引](https://support.huaweicloud.com/intl/zh-cn/centralized-vector-devg-v10-gaussdb/gaussdb-80-0012.html)、[OpenSearch Nested](https://docs.opensearch.org/latest/field-types/nested/) 和 [OpenSearch Inner Hits](https://docs.opensearch.org/latest/search-plugins/searching-data/inner-hits/)。
 
 ## 2.5 实例元素索引：Instance Value
 
@@ -1964,7 +1890,7 @@ DataSync / 业务服务可以源侧预去重，但 OAG 写入前仍必须按 `ob
 
 ```text
 本体对象：id
-Enum Value：normalized(value) → value_key，集合元素键为 (object_type_id, property_id)
+Enum Value：(enum_type_id, enum_value_id) → enum_identity，集合元素键为 (object_type_id, property_id)
 Instance Value：object_type_id + property_id + normalized(value)
 ```
 
@@ -3999,7 +3925,7 @@ Input → SchemaValidator → OntologyMappingValidator → Normalizer → Dedupl
 
 #### METADATA_ENUM
 
-CSV 行按 `object_type_id + property_id + normalized(value)` 定位绑定，按 §2.4.6 跨文件及 Chunk 汇聚到本体内唯一的 `value_key`。
+CSV 行先解析 EnumType.id 与 EnumValue.id，再按 (enum_type_id, enum_value_id) 定位父记录，并按 (object_type_id, property_id) 定位绑定；normalized(value) 只用于文本校验，不作为父记录身份。
 
 #### INSTANCE_VALUE
 
@@ -4173,7 +4099,7 @@ OAG 不引入跨 GaussVector 和 OpenSearch 的分布式事务，统一采用：
   key = id
 
 Enum Value
-  key = value_key（见 §2.4.6）
+  key = (enum_type_id, enum_value_id)（见 §2.4.6）
   binding = (object_type_id, property_id)
 
 Instance Value
