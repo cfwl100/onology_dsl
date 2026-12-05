@@ -926,6 +926,330 @@ OpenSearch 双 ID 过滤示例。多组已链接的候选按“组内 AND、组�
 
 ---
 
+
+### 2.4.7 多条件混合检索逻辑：Value + Property / ObjectType 联合查询
+
+本节定义枚举值在 GaussVector 与 OpenSearch 中的在线混合检索逻辑。检索目标不是把一个枚举值的多组引用拆成多条可竞争 TopK 的记录，而是**先以唯一枚举值为召回单元，再按查询条件筛选或展开其对象属性绑定**。
+
+#### 2.4.7.1 检索基本原则
+
+1. **召回粒度是唯一枚举值**：TopK 统计的是不同 `value_key` 的数量，不是 `property_bindings[]` 的元素数量。同一个 `value` 被 10 个对象属性引用，仍只占 1 个 TopK 名额。
+2. **归属过滤粒度是绑定元素**：`property_id`、`object_type_id` 以及名称快照都属于同一个 `property_bindings[]` 元素；多个条件必须在同一个 nested/JSONB 元素内同时成立。
+3. **值与编码按绑定返回**：父记录保存唯一标准 `value`；`defaultDataValue` 保存在对应绑定中。选中哪一个 `(object_type_id, property_id)`，就返回该绑定自己的 `defaultDataValue`，禁止从其他绑定取码。
+4. **Dense 与 Lexical 共用业务身份**：GaussVector 和 OpenSearch 都以 `value_key` 标识同一条父记录；Dense 只在 GaussVector 执行，Keyword Fuzzy 只在 OpenSearch 执行，结果按 `value_key` 对齐。
+5. **先过滤再取 TopK**：存在对象属性作用域时，必须尽可能在召回阶段施加作用域过滤，不能先全局取 TopK 再在应用层过滤，否则容易因过滤后候选不足而漏召回。
+6. **引用数不影响值分数**：同一值的绑定数量不能重复增加该值在单个召回通道中的排名或 RRF 分数。
+
+#### 2.4.7.2 统一查询条件模型
+
+建议在线检索内部统一为以下查询结构：
+
+```json
+{
+  "value": "华为",
+  "bindingFilters": [
+    {
+      "objectTypeId": "ot_device",
+      "propertyId": "p_brand"
+    }
+  ],
+  "topK": 20
+}
+```
+
+字段说明：
+
+| 字段 | 必选 | 说明 |
+|---|---:|---|
+| `value` | 是 | 用户输入的原始值表达，用于生成 Dense Query Embedding 和 OpenSearch Keyword Fuzzy 查询 |
+| `bindingFilters` | 否 | 对象属性作用域过滤条件；为空表示全本体 Value-only 检索 |
+| `bindingFilters[].objectTypeId` | 否 | ObjectType 确定性 ID |
+| `bindingFilters[].propertyId` | 否 | Property 确定性 ID |
+| `topK` | 是 | 返回的唯一枚举值数量，不是绑定元素数量 |
+
+过滤语义统一为：**单个 bindingFilter 内字段 AND，不同 bindingFilter 之间 OR**。
+
+例如：
+
+```text
+[
+  {objectTypeId=ot_device, propertyId=p_brand},
+  {objectTypeId=ot_site, propertyId=p_supplier}
+]
+
+等价于：
+
+(Device AND brand) OR (Site AND supplier)
+```
+
+禁止将多个对象 ID 和多个属性 ID 分别拼成两个独立的 terms 条件，否则可能错误组合出源数据中不存在的对象属性关系。
+
+#### 2.4.7.3 查询组合与过滤语义
+
+| 查询场景 | 归属过滤条件 | 实际检索范围 | 返回绑定 |
+|---|---|---|---|
+| `value` | 无 | 当前 ontology 的全部唯一枚举值 | 命中值的全部 `property_bindings[]` |
+| `value + property` | 先将 Property 名称链接为一个或多个 `(object_type_id, property_id)` | 仅在链接得到的 Property 归属范围内检索 | 返回匹配的绑定 |
+| `value + property_id` | `property_id = p_brand` | 所有引用该 Property ID 的对象属性绑定；不假设 Property ID 一定全局唯一 | 返回实际匹配的对象属性对 |
+| `value + object_type_id` | `object_type_id = ot_device` | 该 ObjectType 下的全部 Property | 返回该对象下匹配的绑定 |
+| `value + property_id + object_type_id` | 两个 ID 在同一个绑定元素中同时匹配 | 精确限定到一个对象属性对 | 仅返回该绑定 |
+| `value + objectType + property` | ObjectType / Property 名称先解析为 ID，再组合成绑定条件 | 解析得到的对象属性对范围 | 返回匹配的绑定 |
+
+名称处理规则：
+
+1. `property`、`objectType` 是用户可读名称，不是确定性归属键。优先复用本体对象索引的 Entity Linking，将名称解析为真实 ID。
+2. Property 名称可能在不同 ObjectType 下重复。只输入 `property` 时，应保留所有可信的 Property 候选及其所属 ObjectType，形成多个 OR 绑定条件，不得任意选取一个。
+3. 仅提供 `property_id` 时，按该 ID 匹配实际绑定，并从命中绑定回传 `object_type_id`；若同时提供 `object_type_id`，则必须匹配同一绑定中的 ID 对。
+4. 显式作用域无法解析时，不得静默退化为全本体 Value-only 查询并把全局命中当作作用域内结果；应返回未解析状态，或将名称模糊匹配结果标记为非确定性候选。
+
+#### 2.4.7.4 GaussVector 查询实现
+
+GaussVector 中父记录保存 `property_bindings JSONB`。绑定过滤使用 JSONB 包含查询，确保对象 ID 与属性 ID 在同一个数组元素内匹配。
+
+**1）Value-only：不带归属过滤**
+
+```sql
+SELECT
+    value_key,
+    value,
+    property_bindings,
+    cosine_distance(vector, :embedding) AS distance
+FROM t_oag_enum_{ontology_id}
+ORDER BY cosine_distance(vector, :embedding)
+LIMIT :topK;
+```
+
+**2）只按 Property ID 过滤**
+
+```sql
+SELECT
+    value_key,
+    value,
+    property_bindings,
+    cosine_distance(vector, :embedding) AS distance
+FROM t_oag_enum_{ontology_id}
+WHERE property_bindings @> CAST(:binding_filter AS JSONB)
+ORDER BY cosine_distance(vector, :embedding)
+LIMIT :topK;
+```
+
+参数：
+
+```json
+[
+  {"property_id": "p_brand"}
+]
+```
+
+**3）只按 ObjectType ID 过滤**
+
+参数：
+
+```json
+[
+  {"object_type_id": "ot_device"}
+]
+```
+
+**4）ObjectType ID + Property ID 联合过滤**
+
+参数：
+
+```json
+[
+  {
+    "object_type_id": "ot_device",
+    "property_id": "p_brand"
+  }
+]
+```
+
+**5）多个对象属性候选，组间 OR**
+
+```sql
+WHERE
+    property_bindings @> CAST(:binding_filter_1 AS JSONB)
+    OR property_bindings @> CAST(:binding_filter_2 AS JSONB)
+```
+
+其中每个参数分别对应一个完整绑定元素，例如 `ot_device + p_brand`、`ot_site + p_supplier`。组内仍然是 AND。
+
+**GaussVector 过滤与 ANN 的执行策略：**
+
+- 无绑定过滤时，直接执行全本体 Dense ANN。
+- 有绑定过滤时，优先验证当前 GaussVector 版本及索引类型能否将 JSONB/标量过滤有效下推到 ANN 执行计划；必须通过 EXPLAIN 和压测确认，不能仅凭 SQL 同时包含 WHERE 和 ORDER BY 就认定过滤已在 ANN 阶段生效。
+- 若当前 GsIVFFLAT 路径不能稳定返回过滤范围内的 TopK，采用“先通过 JSONB GIN 过滤出合格 value_key，再在合格父记录集合内按 COSINE 距离排序”的两阶段方案，避免全局 TopK 后过滤造成候选不足。
+- 当过滤后候选集合较大、精确排序成本不可接受时，可按 `2.4.6 的可选优化方案，将稳定的绑定编号派生为 `binding_ids BIGINT[]`，评估使用支持标量过滤的 GsDiskANN 混合索引。该字段是过滤加速冗余列，不能替代 `property_bindings` 作为归属事实源。
+- 所有路径均以 `value_key` 为唯一召回身份；不得把 JSONB 数组展开为多行后再执行 ANN TopK。
+
+#### 2.4.7.5 OpenSearch 查询实现
+
+OpenSearch 中 `property_bindings` 必须映射为 `nested`，其 ID 字段使用 `keyword`。查询条件必须放在同一个 `nested` 子句中，保证 `object_type_id` 和 `property_id` 来自同一绑定。
+
+**Value + ObjectType ID + Property ID 示例：**
+
+```json
+{
+  "size": 20,
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "bool": {
+            "should": [
+              {"term": {"value.keyword": "华为"}},
+              {"match": {"value": {"query": "华为", "fuzziness": "AUTO"}}},
+              {"match": {"synonyms.bm25": "华为"}}
+            ],
+            "minimum_should_match": 1
+          }
+        }
+      ],
+      "filter": [
+        {
+          "nested": {
+            "path": "property_bindings",
+            "query": {
+              "bool": {
+                "filter": [
+                  {"term": {"property_bindings.object_type_id": "ot_device"}},
+                  {"term": {"property_bindings.property_id": "p_brand"}}
+                ]
+              }
+            },
+            "inner_hits": {
+              "name": "matched_bindings",
+              "size": 100
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+其他组合的 nested filter：
+
+| 查询条件 | nested filter |
+|---|---|
+| 仅 `property_id` | `term property_bindings.property_id` |
+| 仅 `object_type_id` | `term property_bindings.object_type_id` |
+| `object_type_id + property_id` | 同一个 nested bool.filter 中放两个 term |
+| 多组对象属性候选 | nested 查询之间使用 bool.should；每个 nested 子句内部放该组的 AND 条件 |
+
+实现约束：
+
+1. `value`、公共 `display_*` / `description_*` / `synonyms` 可在父文档字段上进行 Keyword Fuzzy / BM25 查询。
+2. 如果命中词来自绑定级 `property_bindings[].synonyms` 或其他绑定级文本字段，文本匹配与 ID 过滤必须放在同一个 nested 子句中，不能分别命中两个不同的绑定元素。
+3. `inner_hits` 用于调试和返回本次匹配的绑定证据；完整绑定列表仍以父文档 `_source.property_bindings` 为准。不得因 `inner_hits.size` 的默认窗口而误认为父记录只存在这些绑定。
+4. 未提供绑定过滤时不增加 nested filter，召回父文档后返回其完整绑定列表。
+5. 多组候选归属使用 nested 子句 OR，不得把多组 ID 展平为一个 terms 列表后做交叉组合。
+
+#### 2.4.7.6 GaussVector + OpenSearch 混合召回与 RRF
+
+整体流程：
+
+```mermaid
+flowchart TD
+    Q[原始 Value + 可选 Property / ObjectType] --> N[查询条件归一化]
+    N --> R[名称提示解析为真实 ID]
+    R --> F[生成 bindingFilters]
+    F --> D[GaussVector Dense Recall]
+    F --> L[OpenSearch Keyword Fuzzy Recall]
+    D --> DK[按 value_key 通道内去重]
+    L --> LK[按 value_key 通道内去重]
+    DK --> E[按 value_key 对齐]
+    LK --> E
+    E --> X[展开匹配的 property_bindings]
+    X --> G[按 object_type_id + property_id 分组]
+    G --> RR[Enum Dense + Enum Lexical RRF]
+    RR --> O[返回 value + 归属 ID/name + defaultDataValue]
+```
+
+处理顺序：
+
+1. 将输入的 `value` 规范化，生成与索引构建一致的 Dense Embedding 输入；原始输入仍保留用于 Keyword Fuzzy。
+2. 将 Property / ObjectType 名称提示链接为确定性 ID，形成 `bindingFilters`。没有作用域提示时不构造过滤条件。
+3. GaussVector 执行 Dense 检索，OpenSearch 执行 Keyword Fuzzy 检索；两路使用相同的绑定过滤语义。
+4. 每个通道先按 `value_key` 去重，再确定唯一枚举值的通道内 rank。一个值被多少个对象属性引用，都只产生一个父记录 rank。
+5. 根据查询作用域展开绑定：有过滤条件时只展开匹配的绑定；Value-only 时展开父记录中的全部绑定。
+6. 展开后的绑定按 `(object_type_id, property_id)` 归属分组，沿用 `4.3` 的 SearchHit 结构及 `4.4` 的 Value Weighted RRF 规则。
+7. 同一绑定在同一通道内只保留一次 rank；不同绑定不会因为共享同一个父值而相互覆盖。父值排名传递给其合法绑定候选，但绑定数量不累加父值分数。
+8. 最终 `canonicalValue` 取父记录 `value`；`objectTypeId / objectTypeName / propertyId / propertyName / defaultDataValue` 必须全部来自同一个被选中的 `property_bindings[]` 元素。
+
+**去重层次必须区分：**
+
+| 阶段 | 去重键 | 目的 |
+|---|---|---|
+| 物理父记录 | `value_key` | 同一本体同一规范值只存一条记录、一个向量、一个 OpenSearch 父文档 |
+| 单通道父记录召回 | `channel + value_key` | 同一值在一个通道只占一个 TopK rank |
+| 绑定展开 | `value_key + object_type_id + property_id` | 保留同一值的所有不同对象属性归属，同时消除重复绑定 |
+| Property 候选融合 | `semantic_unit_id + channel + object_type_id + property_id` | 沿用 `4.3.2`，避免同一属性候选在一个通道重复计分 |
+
+#### 2.4.7.7 返回结构与 defaultDataValue 约束
+
+建议内部先保留父记录与绑定列表，再生成面向 Entity Linking 的 Property 级候选：
+
+```json
+{
+  "valueKey": "sha256-value-key",
+  "canonicalValue": "华为",
+  "matchedBindings": [
+    {
+      "objectTypeId": "ot_device",
+      "objectTypeName": "Device",
+      "propertyId": "p_brand",
+      "propertyName": "brand",
+      "defaultDataValue": "0"
+    },
+    {
+      "objectTypeId": "ot_site",
+      "objectTypeName": "Site",
+      "propertyId": "p_supplier",
+      "propertyName": "supplier",
+      "defaultDataValue": "0"
+    }
+  ]
+}
+```
+
+约束：
+
+- `canonicalValue` 是唯一父记录的标准枚举值；
+- `defaultDataValue` 是绑定级数据库原始值，必须与该绑定的 `canonicalValue` 成对返回；
+- 不允许把 `defaultDataValue` 聚合成父记录的单值字段，因为同一个标准名称在不同 Property 下可能映射到不同物理编码；
+- 对一个值的所有引用进行展开时，返回所有合法绑定；若绑定数超过接口响应保护阈值，应采用分页/分批回传或显式标记，不得静默按 TopK 截断绑定列表；
+- Value-only 查询可能返回同一 `canonicalValue` 对应的多个 Property 候选，这是合法结果，不应因值相同而合并掉不同归属。
+
+#### 2.4.7.8 验收用例
+
+| 用例 | 输入 | 预期 |
+|---|---|---|
+| 全局 Value-only | `value=华为` | Dense / Lexical 各只召回一条“华为”父记录；返回该值的全部绑定 |
+| Property 名称提示 | `value=华为, property=brand` | Property 名称先解析 ID，再仅返回对应绑定；同名 Property 多归属时保留多个候选 |
+| Property ID 过滤 | `value=华为, property_id=p_brand` | 返回引用该 Property ID 的所有实际绑定，不产生不存在的 ObjectType/Property 组合 |
+| ObjectType ID 过滤 | `value=华为, object_type_id=ot_device` | 返回 Device 下引用“华为”的所有属性绑定 |
+| 双 ID 精确过滤 | `value=华为, object_type_id=ot_device, property_id=p_brand` | 只返回 Device.brand，编码取该绑定的 `defaultDataValue` |
+| TopK 去重 | “华为”被 10 个 Property 引用，`topK=3` | “华为”只占 1 个父记录 TopK 名额，10 个引用均可从绑定列表展开 |
+| 编码差异 | 同一 `value` 在两个 Property 下对应不同编码 | 两个编码分别保存在各自绑定中，返回时不串码 |
+| 错误组合 | `ot_device + p_supplier`，但该绑定不存在 | 返回无匹配绑定，不允许用其他对象的 `p_supplier` 误匹配 |
+
+验收时除 Recall@K 外，必须增加：
+
+```text
+UniqueValueRecall@K
+UniqueParentRows / UniqueOpenSearchDocs
+BindingExpansionCompleteness
+BindingPairPrecision
+Value-to-Property Mapping Accuracy
+defaultDataValue Binding Consistency
+FilteredTopK Fill Rate
+DuplicateParentHitRate
+```
+
+其中 `FilteredTopK Fill Rate` 用于验证带归属过滤时能否在过滤范围内返回足量唯一值；`BindingExpansionCompleteness` 用于验证父记录召回后是否完整带回全部合法对象属性引用。
+
 ## 2.5 实例元素索引：Instance Value
 
 Instance 索引保存去重后的真实业务列值及其内嵌同义词，不保存整行业务数据。
