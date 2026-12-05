@@ -2990,7 +2990,8 @@ AND 原始 Source/Checkpoint 仍可恢复
 ```text
 当前时间 < FILE_RETENTION_UNTIL（配置了硬 TTL 时）
 AND 需要重试的 objectKey 仍存在
-AND 文件 sha256 与任务注册快照一致
+AND 文件 size/sha256 与 FILE_MANIFEST 中的内容身份一致
+AND parserMode/scope/op 使用任务持久化的原始 Manifest，不接受重试时重新解释文件
 ```
 
 重试文件范围：
@@ -4067,7 +4068,7 @@ FAILED    → STATUS=2, ERROR_CODE/ERROR_CODE_LIST/ERROR_MESSAGE/ERR_FILE_LIST, 
 CANCELLED → STATUS=3, COMPLETION_TIME
 ```
 
-OAG 重启后从 GaussDB 找到未完成任务，根据 `SOURCE_TYPE + CHECKPOINT + FILE_LIST` 决定恢复、重试或标记失败。对于有 MinIO 文件输入的 Task，如果源对象已经超过 `FILE_RETENTION_UNTIL` 或实际不存在，任务不能继续依赖原文件恢复。批量任务查询接口必须以 GaussDB 为事实来源，而不是以内存 Future/线程状态作为权威状态。
+OAG 重启后从 GaussDB 找到未完成任务，根据 `SOURCE_TYPE + CHECKPOINT + FILE_LIST + FILE_MANIFEST` 决定恢复、重试或标记失败；历史任务没有 FILE_MANIFEST 时按 V1 兼容路径恢复。对于有 MinIO 文件输入的 Task，如果源对象已经超过 `FILE_RETENTION_UNTIL` 或实际不存在，任务不能继续依赖原文件恢复。批量任务查询接口必须以 GaussDB 为事实来源，而不是以内存 Future/线程状态作为权威状态。
 
 ---
 
