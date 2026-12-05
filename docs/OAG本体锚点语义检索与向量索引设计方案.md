@@ -713,7 +713,7 @@ t_oag_enum_{ontology_id}
 | `description_lang_1` | `TEXT`               | `text`             |     | 第 1 个额外语言 description |
 | `description_lang_2` | `TEXT`               | `text`             |     | 第 2 个额外语言 description |
 | `synonyms`           | `TEXT`               | `text multi-field` |     | LF 分隔的 Enum Value 同义词 |
-| `defaultDataValue`   | `TEXT`               | `text`             |     | 枚举值的数据库原始值，用于查询的过滤条件，比如 `华为` 对应的 `0` |
+| `defaultDataValue`   | `TEXT`               | `keyword`          |     | 与 `value` 一一绑定的枚举值数据库原始值，作为父记录字段，用于精确过滤，例如 `华为` 对应 `0` |
 
 单条来源绑定的幂等键（值记录的物理主键见 §2.4.6）：
 
