@@ -973,7 +973,7 @@ property_bindings @> CAST(:binding_filter AS JSONB)
 | 仅属性 p_brand | [{"property_id":"p_brand"}] | 所有实际引用 p_brand 的绑定；若 ID 非全局唯一，可能返回多个 ObjectType |
 | 同时指定 ot_device、p_brand | [{"object_type_id":"ot_device","property_id":"p_brand"}] | 仅 Device.brand；父记录返回 defaultDataValue="0" |
 | 同时指定 ot_site、p_brand | [{"object_type_id":"ot_site","property_id":"p_brand"}] | 空；示例中 Site 只绑定 supplier |
-| 仅指定 defaultDataValue="0" | 不需要 JSON 参数，父记录字段精确过滤 | 返回编码为 "0" 的唯一值父记录，再按需展开绑定 |
+| value 查询附加 defaultDataValue="0" | 不需要 JSON 参数，父记录字段精确过滤 | 在 value 语义检索候选中，仅保留父级编码为 "0" 的唯一值记录，再按需展开绑定 |
 
 多组已链接的候选按“组内 AND、组间 OR”查询。每个对象属性条件必须作为一个完整 JSON 对象传入，不能把多个 ObjectType ID 和 Property ID 分别拆成两个独立集合再交叉组合。
 
@@ -1002,7 +1002,7 @@ OpenSearch 双 ID 过滤示例：
 }
 ~~~
 
-defaultDataValue 的过滤在父级 bool.filter 中使用 term，不能放在 property_bindings nested 子句中。inner_hits 用于返回本次命中的绑定证据；如果要返回完整归属列表，应从父文档 _source.property_bindings 读取，不能将 inner_hits.size 当作绑定总数。
+defaultDataValue 的过滤在父级 bool.filter 中使用 term，不能放在 property_bindings nested 子句中。它作为 value 语义检索的附加精确过滤条件；若业务只按编码做精确查找，则走父记录标量查询，不计入 Dense/Lexical 混合召回 TopK。inner_hits 用于返回本次命中的绑定证据；如果要返回完整归属列表，应从父文档 _source.property_bindings 读取，不能将 inner_hits.size 当作绑定总数。
 
 #### 2.4.6.7 归属过滤下的 Dense TopK
 
@@ -1361,7 +1361,7 @@ flowchart TD
 | Property ID 过滤 | value=华为, property_id=p_brand | 返回引用该 Property ID 的所有实际绑定，不产生不存在的 ObjectType/Property 组合 |
 | ObjectType ID 过滤 | value=华为, object_type_id=ot_device | 返回 Device 下引用“华为”的所有属性绑定 |
 | 双 ID 精确过滤 | value=华为, object_type_id=ot_device, property_id=p_brand | 只返回 Device.brand；defaultDataValue 从父记录返回 |
-| 编码过滤 | defaultDataValue=0 | 只召回父级编码为 "0" 的唯一枚举值记录，再按需展开绑定 |
+| 编码过滤 | value=华为, defaultDataValue=0 | 在“华为”的语义检索候选中，只保留父级编码为 "0" 的唯一枚举值记录，再按需展开绑定 |
 | TopK 去重 | “华为”被 10 个 Property 引用，topK=3 | “华为”只占 1 个父记录 TopK 名额，10 个引用均可从绑定列表展开 |
 | 编码一致性冲突 | 同一规范 value 的来源行出现不同 defaultDataValue | 作为数据冲突阻止该值写入/新 Generation 发布；不允许在不同绑定内保存不同编码 |
 | 错误组合 | ot_device + p_supplier，但该绑定不存在 | 返回无匹配绑定，不允许用其他对象的 p_supplier 误匹配 |
