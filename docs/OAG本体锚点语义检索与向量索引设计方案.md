@@ -675,23 +675,28 @@ GaussVector 与 OpenSearch 都以 `id` 做幂等覆盖和删除定位。
 
 ## 2.4 枚举元素索引：Enum Value
 
-t_oag_enum_{ontology_id} 只承载本体模型中真正定义的 Enum Value，不承载 EnumType 管理对象本身。本节统一定义 Enum Value 的来源展开、唯一值聚合、向量与全文索引、对象属性归属、混合检索和增量维护规则。
+t_oag_enum_{ontology_id} 承载本体模型中被 Property 引用的 EnumValue，不把 EnumType 管理对象单独建成另一类索引记录；但每条 EnumValue 父记录必须保存其所属 EnumType 的 id、name、display 和 description，作为类型过滤、语义消歧和 Embedding 上下文。
 
-**核心数据模型：一条唯一枚举值父记录，包含一组对象属性引用。**
+**核心数据模型：一个 EnumType 下的一个 EnumValue 对应一条唯一父记录，包含一组对象属性引用。**
 
 ~~~text
-EnumValue
-  ├── value                 # 标准枚举值，父记录字段
-  ├── defaultDataValue      # 与 value 一一绑定的数据库原始值，父记录字段
-  ├── vector                # 唯一 value 对应的一份向量
-  └── property_bindings[]   # 引用该 value 的对象属性列表
-        ├── object_type_id
-        ├── object_type_name
-        ├── property_id
-        └── property_name
+EnumType
+  ├── enum_type_id
+  ├── enum_type_name
+  └── EnumValue[]
+        ├── enum_value_id
+        ├── value
+        ├── defaultDataValue
+        ├── vector
+        └── property_bindings[]
+              ├── object_type_id
+              ├── object_type_name
+              ├── property_id
+              └── property_name
 ~~~
 
-同一本体、同一生效 Generation 内，以 normalized(value) 为唯一枚举值身份。同一 value 被多个对象属性引用时，所有引用聚合到同一父记录，不能为每个引用重复创建向量记录或 OpenSearch 文档。defaultDataValue 与 value 一一绑定，必须保存在父记录上；它不是对象属性关系字段，不得放入 property_bindings[]。
+父记录唯一身份为 (enum_type_id, enum_value_id)，不以 value 文本或 EnumType.name 作为主键。相同 value 出现在不同 EnumType 时分别建记录；同一 EnumValue 被多个 Property 引用时，所有绑定聚合到同一父记录。defaultDataValue 与 EnumValue 身份绑定，保存在父记录，不得放入 property_bindings[]。
+
 
 ### 2.4.1 数据来源与归属展开
 
@@ -699,106 +704,120 @@ EnumValue
 
 ~~~text
 Property.referenceEnumId
+  → EnumType.id / EnumType.name / EnumType.display / EnumType.description
   → Property.id / Property.name
   → Property 所属 ObjectType.id / ObjectType.name
-  → EnumType.values[]
-  → EnumValue.value + EnumValue.defaultDataValue
+  → EnumType.values[].id / value / defaultDataValue / description
   → EnumValue.refSynonymTypeId
   → SynonymType.synonyms
   → SynonymFlattener
-  → OntologyMappingValidator 校验归属 ID/Name
-  → 按 normalized(value) 聚合
+  → OntologyMappingValidator 校验 EnumType / Property / ObjectType 身份与归属
+  → 按 (enum_type_id, enum_value_id) 聚合
   → t_oag_enum_{ontology_id}
 ~~~
 
-源数据通常以“一行枚举值 + 一组对象属性引用”的形式交付。该输入行是**来源绑定记录**，不是最终物理索引行：同一 value 在多个 Property 下出现时，来源文件可以有多行；OAG 必须先完成归属校验、编码一致性校验和按值聚合，再写入唯一父记录。
+源数据通常以“一行 EnumValue + 一组对象属性引用”的形式交付。该输入行是**来源绑定记录**，不是最终物理索引行：同一个 (enum_type_id, enum_value_id) 被多个 Property 引用时，来源文件可以有多行；OAG 必须先完成类型身份、属性归属、编码一致性校验和绑定去重，再写入唯一父记录。
 
 | 来源字段 | 来源行要求 | 聚合后的目标位置 | 说明 |
 |---|---:|---|---|
-| value | 必填 | 父记录 value | 真实标准枚举值，是权威业务过滤值和唯一值聚合依据 |
-| defaultDataValue | 可选 | 父记录 defaultDataValue | 与 value 一一绑定的数据库原始值；来源行重复携带时必须校验一致，最终只存一份 |
-| property_id | 必填 | property_bindings[].property_id | 引用该 Enum 的 Property.id，确定性归属键 |
+| enum_type_id | 必填 | 父记录 enum_type_id | EnumType.id；确定性类型身份 |
+| enum_value_id | 必填 | 父记录 enum_value_id | EnumType.values[].id；EnumValue 原生 ID，必须持久化 |
+| enum_type_name / display_* / description_* | OAG 从权威本体元数据获取；来源可携带但须校验 | 父记录类型级字段 | EnumType 语义上下文；name 不是主键 |
+| value | 必填 | 父记录 value | EnumValue.value；标准业务文本，不是唯一键 |
+| defaultDataValue | 可选 | 父记录 defaultDataValue | 与当前 enum_identity 绑定的数据库原始编码；同一身份的来源必须一致 |
+| ordinal / isDefault | 可选 | 父记录 ordinal / is_default | 枚举顺序和默认值标记；不放入绑定列表 |
+| property_id | 必填 | property_bindings[].property_id | 引用该 EnumType 的 Property.id，确定性归属键 |
 | property_name | 必填 | property_bindings[].property_name | Property 权威 name 的索引快照 |
 | object_type_id | 必填 | property_bindings[].object_type_id | Property 所属 ObjectType.id，确定性归属键 |
 | object_type_name | 必填 | property_bindings[].object_type_name | ObjectType 权威 name 的索引快照 |
-| display_* | 可选 | 父记录公共字段，或绑定级差异字段 | 语言槽位为 zh、en、lang_1、lang_2；按 §2.4.6 的归并规则处理 |
-| description_* | 可选 | 父记录公共字段，或绑定级差异字段 | 多语言描述；按 §2.4.6 的归并规则处理 |
-| synonyms | 可选 | 父记录公共字段与/或绑定级差异字段 | LF 分隔的 Enum Value 同义词 |
-| vector | 不从来源文件提供 | 父记录 vector | OAG 对聚合后的唯一枚举值生成一次 1024 维向量 |
+| enum_value_description_* / synonyms | 可选 | 父记录公共字段，或绑定级差异字段 | EnumValue 描述和同义词，按 §2.4.6 归并 |
+| vector | 不从来源文件提供 | 父记录 vector | OAG 对每个唯一 enum_identity 生成一次 1024 维向量 |
 
 **数据来源与名称校验：**
 
 ~~~text
 OMS 静态 Enum
-  → OAG 从本体资产组装 property_id/property_name/object_type_id/object_type_name
+  → OAG 读取 EnumType.id / name / display / description
+  → 读取 values[].id / value / defaultDataValue
+  → 解析 Property.referenceEnumId 和 ObjectType 归属
 
 MinIO notice 动态 Enum
-  → OAC/DataSync/业务生产者在 CSV 中提供
-     property_id + property_name + object_type_id + object_type_name
+  → OAC / DataSync / 业务生产者在 CSV 中提供
+     enum_type_id + enum_value_id
+     + property_id + property_name + object_type_id + object_type_name
      + value + defaultDataValue
 
 两类来源
   → OntologyMappingValidator
+  → 校验 enum_type_id 对应当前 EnumType
+  → 校验 enum_value_id 属于该 EnumType.values[]
+  → 校验 Property 引用的 EnumType ID 与当前父记录一致
   → 校验 Property.id ↔ Property.name
   → 校验 ObjectType.id ↔ ObjectType.name
   → 校验 Property 确实属于 ObjectType
-  → 校验同一 normalized(value) 的 defaultDataValue 一致性
-  → 聚合后写入 GaussVector + OpenSearch
+  → 校验同一 enum_identity 的 value / defaultDataValue 一致性
+  → 按复合身份聚合并写入 GaussVector + OpenSearch
 ~~~
 
-notice CSV 中名称缺失、ID 无法解析、ID/Name 不一致或 Property 不属于指定 ObjectType，均属于数据质量错误，不允许 OAG 在线静默补齐后继续写入；调用方必须修正源数据后重新提交。
+notice CSV 中 EnumType / EnumValue ID 缺失、ID 无法解析、EnumValue 不属于指定 EnumType、ID/Name 不一致或 Property 不属于指定 ObjectType，均属于数据质量错误，不允许 OAG 在线静默补齐后继续写入；调用方必须修正源数据后重新提交。EnumType.name / display / description 以当前本体模型为权威来源，来源侧若重复携带，仅用于一致性校验。
 
-values[].id 可用于 OMS 源数据追踪和质量校验，但不作为 t_oag_enum_{ontology_id} 持久化字段。SearchHit 层的 recordType=ENUM_VALUE 由 Normalizer 统一补充，不要求为此增加物理 type 字段。
+values[].id 必须映射为父记录 enum_value_id 并持久化，不能只作为临时追踪字段。EnumType.defaultValue 是 values[] 中某个 EnumValue 的引用，不额外生成记录。SearchHit 层的 recordType=ENUM_VALUE 由 Normalizer 统一补充，不要求为此增加物理 type 字段。
+
 
 ### 2.4.2 向量化内容和规则
 
-每个唯一 Enum Value 只生成一个向量。向量输入由父记录的标准值和**跨绑定一致的公共语义文本**组成：
+每个 enum_identity = (enum_type_id, enum_value_id) 只生成一个向量。Embedding 输入由 EnumType 类型级语义与 EnumValue 自身语义共同组成，使相同 value 在不同 EnumType 下形成不同语义向量。
+
+建议输入：
 
 ~~~text
-{value}
-{display_zh}
-{display_en}
-{display_lang_1}
-{display_lang_2}
-{description_zh}
-{description_en}
-{description_lang_1}
-{description_lang_2}
-{synonyms}
+EnumValue: {value}
+EnumType Name: {enum_type_name}
+EnumType Display: {enum_type_display_zh} {enum_type_display_en}
+EnumType Description: {enum_type_description_zh} {enum_type_description_en}
+EnumValue Description: {enum_value_description_zh} {enum_value_description_en}
+EnumValue Synonyms: {synonyms}
 ~~~
 
 规则：
 
-1. **Value First**：真实 value 始终放在首行，保证标准枚举值是向量语义中心；
-2. Display / Description / Synonyms 用于增强自然语言和多语言召回；
-3. synonyms 使用 LF 平铺 String；
-4. 不再构造 synonyms_value / synonyms_description；
-5. 不追加 SynonymType 自身 name / display / description；
-6. defaultDataValue 是数据库原始编码，不拼入 Embedding，避免编码格式对语义向量造成噪声；
-7. property_name / object_type_name 保存为归属上下文，但不拼入 Value Embedding，避免同一 Property/ObjectType 下大量值因共享父级名称产生不必要的向量聚类和语义污染；
-8. 只有归并到父记录的公共 display_* / description_* / synonyms 才参与该父记录的 Embedding；绑定级差异文本只用于对应绑定的 Lexical 匹配，不混入共享向量；
-9. property_name / object_type_name 在命中后随匹配绑定带回，作为候选解释和 LLM Fine Rank 的语义上下文；归属的确定性仍由 property_id + object_type_id 保证；
+1. **Value First**：真实 value 放在首行，保证标准枚举值仍是主要语义中心；
+2. EnumType name / display / description 作为类型上下文参与 Embedding，用于区分跨 EnumType 的同名值；
+3. EnumValue description / synonyms 用于增强自然语言和多语言召回；
+4. synonyms 使用 LF 平铺 String；
+5. 不构造 synonyms_value / synonyms_description，不追加 SynonymType 自身 name / display / description；
+6. enum_type_id、enum_value_id 是确定性身份，不拼入 Embedding；
+7. defaultDataValue 是数据库原始编码，不拼入 Embedding；ordinal / is_default 也不拼入；
+8. property_name / object_type_name 保存为归属上下文，但不拼入共享 Value Embedding，避免同一 EnumValue 因多个引用产生向量语义漂移；
+9. 只有父记录公共 EnumType / EnumValue 语义文本参与 Embedding；绑定级差异文本只用于对应绑定的 Lexical 匹配；
 10. 空字段跳过，不写占位值；
-11. 只有 value 或父记录公共语义文本变化时，才需要重新生成该父记录向量；仅绑定增删或名称快照更新不改变向量输入。
+11. EnumValue 自身 value / description / synonyms 变化时重算对应向量；EnumType name / display / description 变化时，重算该 EnumType 下受影响的 EnumValue 向量；仅绑定增删或 ObjectType / Property 名称快照更新不改变向量输入。
+
 
 ### 2.4.3 全文索引内容和规则
 
-OpenSearch 采用父文档 + nested property_bindings 的结构。父级字段承载唯一值及公共语义文本；property_bindings 承载多组对象属性归属和必要的绑定级差异文本。
+OpenSearch 采用父文档 + nested property_bindings 的结构。父级字段承载 EnumType 语义、唯一 EnumValue 及公共语义文本；property_bindings 承载多组对象属性归属和必要的绑定级差异文本。
 
 ~~~text
 Parent exact / filter / return:
+  enum_type_id
+  enum_type_name.keyword
+  enum_value_id
   value.keyword
   defaultDataValue
-  display_*.keyword
+  ordinal
+  is_default
   property_bindings[].property_id
   property_bindings[].property_name
   property_bindings[].object_type_id
   property_bindings[].object_type_name
 
 Parent BM25 / Phrase:
+  enum_type_name
+  enum_type_display_*
+  enum_type_description_*
   value
-  display_*
-  description_*
+  enum_value_description_*
   synonyms.bm25
 
 Nested BM25 / Phrase (only when binding-specific text exists):
@@ -809,14 +828,17 @@ Nested BM25 / Phrase (only when binding-specific text exists):
 
 规则：
 
-1. value 使用 text + keyword，既支持 BM25/Fuzzy，也支持标准值精确匹配；
-2. defaultDataValue 使用 keyword，用于数据库原始编码的精确过滤和结果回传，不作为主要语义召回文本；
-3. property_id / object_type_id 使用 keyword，只承担确定性归属过滤；
-4. property_name / object_type_name 使用 keyword 保存当前 ontology generation 下的可读名称快照，不加入父级 BM25 主评分字段；
-5. 父级公共 display_* / description_* / synonyms 参与普通全文召回；
-6. 只有确实存在绑定级差异的文本才进入 nested 字段；如果查询词命中绑定级文本，该文本匹配和对应的 ID 归属过滤必须位于同一个 nested 子句；
-7. 归属过滤必须使用同一 nested 元素内的字段组合，不能把不同绑定中的 ObjectType ID 和 Property ID 交叉匹配；
-8. 无归属提示时按父文档召回唯一值，命中后再返回完整绑定列表。
+1. enum_type_id / enum_value_id 使用 keyword，承担身份对齐和确定性过滤；
+2. enum_type_name 使用 keyword + text，既支持精确名称过滤，也支持 EnumType 名称召回；name 不作为主键；
+3. value 使用 text + keyword，支持 BM25 / Fuzzy 和标准值精确匹配；相同 value 跨 EnumType 允许存在多个父文档；
+4. defaultDataValue 使用 keyword，用于数据库原始编码精确过滤和结果回传，不作为主要语义召回文本；
+5. property_id / object_type_id 使用 keyword，只承担确定性归属过滤；
+6. property_name / object_type_name 使用 keyword 保存当前 ontology generation 下的可读名称快照，不加入父级 BM25 主评分字段；
+7. 父级 EnumType / EnumValue 公共 display_* / description_* / synonyms 参与全文召回；
+8. 只有确实存在绑定级差异的文本才进入 nested 字段；如果查询词命中绑定级文本，该文本匹配和对应 ID 归属过滤必须位于同一个 nested 子句；
+9. 归属过滤必须使用同一 nested 元素内的字段组合，不能把不同绑定中的 ObjectType ID 和 Property ID 交叉匹配；
+10. 无归属提示时按父文档召回 EnumValue，命中后再返回完整绑定列表。
+
 
 ### 2.4.4 GaussVector 与 OpenSearch 存储实现
 
@@ -1119,7 +1141,24 @@ ORDER BY cosine_distance(vector, :embedding)
 LIMIT :topK;
 ~~~
 
-**2）只按 Property ID 过滤**
+**2）Value + EnumType ID 精确过滤**
+
+~~~sql
+SELECT
+    enum_type_id,
+    enum_value_id,
+    enum_type_name,
+    value,
+    defaultDataValue,
+    property_bindings,
+    cosine_distance(vector, :embedding) AS distance
+FROM t_oag_enum_{ontology_id}
+WHERE enum_type_id = :enum_type_id
+ORDER BY cosine_distance(vector, :embedding)
+LIMIT :topK;
+~~~
+
+**3）只按 Property ID 过滤**
 
 ~~~sql
 SELECT
@@ -1143,7 +1182,7 @@ LIMIT :topK;
 ]
 ~~~
 
-**3）只按 ObjectType ID 过滤**
+**4）只按 ObjectType ID 过滤**
 
 ~~~json
 [
@@ -1151,7 +1190,7 @@ LIMIT :topK;
 ]
 ~~~
 
-**4）ObjectType ID + Property ID 联合过滤**
+**5）ObjectType ID + Property ID 联合过滤**
 
 ~~~json
 [
@@ -1162,7 +1201,7 @@ LIMIT :topK;
 ]
 ~~~
 
-**5）多个对象属性候选，组间 OR**
+**6）多个对象属性候选，组间 OR**
 
 ~~~sql
 WHERE
@@ -1172,7 +1211,7 @@ WHERE
 
 每个参数分别对应一个完整绑定元素，例如 ot_device + p_brand、ot_site + p_supplier；组内仍然是 AND。
 
-**6）父级 defaultDataValue 精确过滤**
+**7）父级 defaultDataValue 精确过滤**
 
 ~~~sql
 WHERE "defaultDataValue" = :default_data_value
@@ -1188,7 +1227,7 @@ WHERE
 
 **GaussVector 过滤与 ANN 的执行策略：**
 
-- 无绑定过滤时，直接执行全本体 Dense ANN；
+- 无 EnumType / 绑定过滤时，直接执行全本体 Dense ANN；指定 enum_type_id 时先施加父级标量过滤，并通过执行计划确认其与 ANN 的实际执行顺序；
 - 有绑定过滤时，优先验证当前 GaussVector 版本及索引类型能否将 JSONB/标量过滤有效下推到 ANN 执行计划；必须通过 EXPLAIN 和压测确认，不能仅凭 SQL 同时包含 WHERE 和 ORDER BY 就认定过滤已在 ANN 阶段生效；
 - 若 GsIVFFLAT 路径不能稳定返回过滤范围内的 TopK，采用“先通过 JSONB GIN / 标量条件过滤出合格 enum_identity，再在合格父记录集合内按 COSINE 距离排序”的两阶段方案，避免全局 TopK 后过滤造成候选不足；
 - 当过滤后候选集合较大、精确排序成本不可接受时，可将每个对象属性对映射为本体内稳定编号，由绑定列表同步派生 binding_ids BIGINT[]，评估支持标量过滤的 GsDiskANN 混合索引。该列只是过滤加速冗余列，不能替代 property_bindings 作为归属事实源；
