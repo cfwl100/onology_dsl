@@ -2601,8 +2601,8 @@ CSV 内容：
 
 ```csv
 value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue
-red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\\n赤色\\nRed\\nRojo",R
-blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\\nBlue\\nAzul",B
+red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\n赤色\nRed\nRojo",R
+blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\nBlue\nAzul",B
 ```
 
 V2 字段规则：
@@ -2875,8 +2875,8 @@ Apple
 
 ```csv
 value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue
-red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\\n赤色\\nRed\\nRojo",R
-blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\\nBlue\\nAzul",B
+red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\n赤色\nRed\nRojo",R
+blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\nBlue\nAzul",B
 ```
 
 如果同一个 EnumType 被多个对象属性引用，OAC 应按对象属性拆分文件并分别设置 scope；OAG 根据 EnumValue 身份跨文件归并父记录和向量，同时合并所有 property_bindings。增量删除时将文件级 `op` 设置为 `DELETE`，CSV 仍使用相同 Header，但每行只要求 `value` 非空，其余语义字段忽略。
@@ -3854,8 +3854,8 @@ CSV 内容：
 
 ```csv
 value,display_zh,display_en,display_lang_1,display_lang_2,description_zh,description_en,description_lang_1,description_lang_2,synonyms,defaultDataValue
-red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\\n赤色\\nRed\\nRojo",R
-blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\\nBlue\\nAzul",B
+red,红色,Red,Rojo,,红色,Red color,Color rojo,,"红\n赤色\nRed\nRojo",R
+blue,蓝色,Blue,Azul,,蓝色,Blue color,Color azul,,"蓝\nBlue\nAzul",B
 ```
 
 V2 解析规则：
