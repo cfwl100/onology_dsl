@@ -1,0 +1,1382 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>属性值语义索引 · SGR</title>
+  <style>
+:root {
+  color-scheme: light;
+  --ink: #1c2b40;
+  --muted: #5e6e82;
+  --faint: #738299;
+  --line: #dce3ed;
+  --soft-line: #e9edf3;
+  --surface: #fff;
+  --blue: #315bd5;
+  --blue-dark: #2449b1;
+  --blue-tint: #edf2ff;
+  --red: #b93737;
+  --green: #167757;
+  --mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: #f4f6fa; color: var(--ink); font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+button, input, select { font: inherit; }
+button { color: inherit; cursor: pointer; }
+button, input, select { -webkit-tap-highlight-color: transparent; }
+button { touch-action: manipulation; }
+button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible, summary:focus-visible { outline: 3px solid #82a9ff; outline-offset: 2px; }
+button:disabled { opacity: .46; cursor: not-allowed; }
+button:disabled:hover { box-shadow: none; }
+button, select, input[type=date] { transition: background-color .12s, border-color .12s, color .12s; }
+input[type=checkbox] { width: 15px; height: 15px; margin: 0; vertical-align: middle; accent-color: var(--blue); cursor: pointer; }
+input[type=checkbox]:disabled { opacity: .42; cursor: not-allowed; }
+input[type=search] { min-width: 0; }
+h1,h2,h3,h4,p,dl { margin: 0; }
+[hidden] { display: none !important; }
+.icon { width: 17px; height: 17px; display: inline-block; flex: 0 0 auto; vertical-align: middle; pointer-events: none; }
+.symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
+.mono, code { font-family: var(--mono); }
+.muted { color: var(--muted); font-size: 12px; }
+.topbar { color: #fff; background: #172943; border-bottom: 1px solid #223852; }
+.topbar-inner, .page { width: min(100%, 1560px); margin: auto; padding-inline: clamp(20px, 4.1vw, 66px); }
+.topbar-inner, .brand, .context, .context-ontology, .demo { display: flex; align-items: center; }
+.topbar-inner { min-height: 56px; justify-content: space-between; gap: 15px; }
+.brand { gap: 11px; white-space: nowrap; }
+.brand strong { font: 720 23px/1 var(--sans); letter-spacing: -.8px; }
+.brand-mark { display: grid; place-items: center; color: #aec8ff; }
+.brand-mark .icon { width: 29px; height: 29px; }
+.brand-divider, .context-line { background: #45556d; width: 1px; height: 18px; margin-inline: 4px; }
+.product { color: #e2e9f5; font-size: 13px; letter-spacing: .04em; }
+.context { gap: 14px; }
+.context-ontology { gap: 7px; color: #e3eafa; font: 12px/1.4 var(--mono); }
+.demo { gap: 5px; color: #c3d1e4; font-size: 12px; }
+.context .icon { width: 15px; height: 15px; }
+.page { padding-top: 30px; padding-bottom: 38px; }
+.page-heading, .section-head, .scope-footer, .table-footer, .modal-head, .modal-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.page-heading { margin-bottom: 23px; gap: 20px; }
+h1 { color: #18273d; font-size: clamp(25px, 2.15vw, 34px); font-weight: 700; line-height: 1.44; letter-spacing: -.045em; }
+.page-heading p { margin-top: 5px; color: var(--muted); font-size: 13px; }
+.metrics { display: flex; align-items: stretch; }
+.metric { display: grid; gap: 3px; text-align: left; background: transparent; border: 0; padding: 0 23px; border-left: 1px solid #d8dfeb; min-width: 88px; }
+.metric:first-child { border: 0; }
+.metric:last-child { padding-right: 7px; }
+.metric-label { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.status-dot.neutral { color: #7c8b9e; }
+.status-dot.blue { color: #456fe4; }
+.status-dot.red { color: #cc5c58; }
+.metric strong { font: 620 26px/1.12 var(--sans); font-variant-numeric: tabular-nums; }
+.metric:hover strong, .metric:hover .metric-label { color: var(--blue); }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 2px 5px #152e4b05; }
+.scope-panel { border-top: 3px solid #5477e4; }
+.section-head { padding: 19px 23px 16px; }
+.section-ident, .modal-ident { display: inline-flex; align-items: center; gap: 11px; }
+.section-icon, .modal-icon, .object-icon { display: inline-grid; place-items: center; flex: 0 0 auto; border-radius: 9px; }
+.section-icon { width: 37px; height: 37px; color: var(--blue); background: var(--blue-tint); }
+.section-icon .icon, .modal-icon .icon { width: 21px; height: 21px; }
+h2 { font-size: 18px; letter-spacing: -.025em; font-weight: 660; line-height: 1.45; }
+.section-ident p { margin-top: 2px; font-size: 12px; color: var(--muted); }
+.segmented { display: inline-flex; align-items: stretch; gap: 3px; padding: 3px; border: 1px solid #dfe5ef; border-radius: 8px; background: #f0f3f8; }
+.segmented button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 31px; padding: 3px 12px; color: var(--muted); font-size: 13px; font-weight: 550; white-space: nowrap; border: 1px solid transparent; border-radius: 5px; background: transparent; }
+.segmented .icon { width: 15px; height: 15px; }
+.segmented button[aria-pressed=true] { background: #fff; color: var(--blue-dark); border-color: #dce3ee; box-shadow: 0 1px 3px #253f6a12; }
+.segmented button[aria-pressed=false]:hover { color: var(--blue); background: #e7ecf5; }
+.catalog-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: start; gap: 13px; padding: 1px 23px 20px; }
+.catalog-card { border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.catalog-card summary { list-style: none; display: flex; align-items: center; gap: 12px; padding: 15px; cursor: pointer; }
+.catalog-card summary::-webkit-details-marker { display:none; }
+.catalog-card summary:hover { background: #f8faff; border-radius: 8px; }
+.catalog-card[open] { border-color: #b8c9e8; }
+.catalog-card summary > .icon { width: 14px; color: var(--faint); transition: transform .15s; }
+.catalog-card[open] summary > .icon { transform: rotate(180deg); }
+.object-icon { width: 38px; height: 38px; color: #3862c5; background: #eaf1ff; }
+.object-icon.site { color: #197a79; background: #e6f4f1; }
+.object-icon.subscriber { color: #7856a7; background: #f0eafa; }
+.object-icon .icon { width: 21px; height: 21px; }
+.obj-names { display: flex; flex-direction: column; min-width: 0; }
+.obj-names strong { font-size: 14px; font-weight: 600; }
+.obj-names small { color: var(--muted); font: 11.5px/1.5 var(--mono); overflow-wrap: anywhere; }
+.prop-badge { margin-left: auto; white-space: nowrap; color: #4f6077; font-size: 12px; }
+.catalog-chips { padding: 0 13px 13px; display: flex; flex-wrap: wrap; gap: 5px; }
+.prop-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 7px; border-radius: 4px; font: 12px/1.6 var(--mono); color: #374c67; border: 1px solid #dfe6ef; background: #f6f8fc; overflow-wrap: anywhere; }
+.scope-footer { border-top: 1px solid var(--soft-line); border-radius: 0 0 12px 12px; background: #f9fbff; padding: 12px 23px; }
+.scope-total { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; flex-wrap: wrap; }
+.scope-total > .icon { color: #667eab; }
+.scope-total b { font-weight: 650; color: var(--ink); }
+.scope-actions, .history-tools, .filters, .batch-bar, .pagination, .inline-actions, .pane-head, .pane-select label { display: flex; align-items: center; }
+.scope-actions, .history-tools { gap: 10px; }
+.button, .icon-button, .text-button, .quiet-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+.button { min-height: 35px; padding: 6px 13px; border: 1px solid #cfd8e5; border-radius: 6px; color: #34475f; font-size: 13px; font-weight: 520; background: #fff; }
+.button:hover:not(:disabled), .icon-button:hover { background: #f2f5fa; border-color: #aab9cc; }
+.button.primary { background: var(--blue); border-color: var(--blue); color: white; }
+.button.primary:hover:not(:disabled) { background: var(--blue-dark); border-color: var(--blue-dark); }
+.button.danger-outline { color: #ad3938; border-color: #e8c9c8; }
+.button.danger-outline:hover:not(:disabled) { color: #962b2a; border-color: #cf9794; background: #fff4f3; }
+.button.destructive { border-color: #b63334; background: #b63334; color: #fff; }
+.button.destructive:hover:not(:disabled) { border-color: #982829; background: #982829; }
+.button.small { min-height: 30px; font-size: 12px; padding: 4px 10px; }
+.button .icon, .quiet-button .icon, .text-button .icon { width: 15px; height: 15px; }
+.quiet-button, .text-button { border: 0; background: transparent; font-size: 12px; padding: 4px; color: var(--blue-dark); }
+.quiet-button { color: var(--muted); padding-inline: 6px; }
+.text-button:hover:not(:disabled), .quiet-button:hover:not(:disabled) { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+.custom-view { display: grid; grid-template-columns: minmax(210px, .85fr) minmax(0,2fr); margin: 0 23px 18px; border: 1px solid var(--line); overflow: hidden; border-radius: 8px; }
+.object-pane, .property-pane { padding: 13px 15px; min-width: 0; }
+.object-pane { background: #f8fafd; border-right: 1px solid var(--line); }
+.pane-head { justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+h3 { font-size: 14px; font-weight: 650; }
+.pane-select { margin-block: 9px 5px; }
+.pane-select label { gap: 8px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.object-list { display: grid; gap: 3px; max-height: 225px; overflow-y: auto; }
+.object-row { display: flex; align-items: center; gap: 9px; padding: 1px 8px; min-height: 35px; border: 1px solid transparent; border-radius: 5px; }
+.object-row.active { background: #eaf0ff; border-color: #cddcfa; }
+.object-row button { display: flex; align-items: center; flex: 1; min-width: 0; gap: 6px; padding: 5px 0; background: none; border: 0; font-size: 13px; text-align: left; }
+.object-row.active button { color: #254da8; }
+.object-row button small { font: 11px/1.4 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.object-row button .count { margin-left: auto; font-size: 11px; color: var(--muted); }
+.object-row button .icon { width: 12px; height: 12px; }
+.search-box { display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid #d5dfea; background: #fff; border-radius: 6px; min-height: 34px; }
+.search-box:focus-within, .select-box:focus-within { outline: 2px solid #b6caf9; outline-offset: 1px; border-color: #8ea9e6; }
+.search-box > .icon { width: 15px; color: var(--faint); }
+.search-box input { width: 100%; height: 31px; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 13px; }
+.search-box input:focus-visible { outline: 0; }
+input::placeholder { color: #77869b; }
+.search-box.compact { min-height: 29px; }
+.compact input { height: 27px; font-size: 12px; }
+.property-scroll { max-height: 213px; overflow: auto; margin-top: 7px; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+.property-table th { position: sticky; top: 0; background: #f6f8fb; z-index: 1; font-size: 11px; color: var(--muted); font-weight: 500; }
+.property-table td, .property-table th { padding: 5px 8px; border-bottom: 1px solid var(--soft-line); }
+.property-table tbody tr:last-child td { border: none; }
+.property-table td { font-size: 12px; }
+.property-table td label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 7px; cursor: pointer; }
+.property-table td code { font-size: 12px; }
+.prop-check { width: 30px; }
+.prop-data { width: 24%; }
+.no-matches { padding: 12px; font-size: 12px; color: var(--muted); text-align: center; }
+.history { margin-top: 20px; }
+.history-head { padding-block: 17px 13px; }
+.history-icon { background: #eff3f9; color: #506989; width: 34px; height: 34px; }
+.history-tools { gap: 14px; }
+.poll-hint { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.poll-hint .icon { width: 14px; height: 14px; }
+.filters { gap: 9px; padding: 0 23px 15px; flex-wrap: wrap; }
+.task-search { width: clamp(220px, 25vw, 336px); }
+.select-box { display: flex; align-items: center; border: 1px solid #d5dfea; border-radius: 6px; min-height: 34px; gap: 8px; padding-inline: 10px; }
+.select-box > span { color: var(--muted); font-size: 12px; }
+.select-box select { appearance: none; border: 0; padding: 5px 17px 5px 1px; outline: none; background: transparent; min-width: 72px; color: var(--ink); font-size: 12px; cursor: pointer; }
+.select-box .icon { width: 12px; height: 12px; color: var(--muted); margin-left: -22px; }
+.filter-more { border-style: dashed; font-size: 12px; min-height: 34px; }
+.filter-indicator { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
+.more-filters, .batch-bar { margin: 0 23px 12px; border-radius: 6px; padding: 10px 12px; }
+.more-filters { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: #f5f7fa; font-size: 12px; }
+.more-filters label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+.more-filters select, .more-filters input, .pagination select, .form-field select { min-height: 29px; border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; color: var(--ink); background: #fff; }
+.form-error { color: var(--red); }
+.batch-bar { gap: 13px; flex-wrap: wrap; background: #edf3ff; color: var(--blue-dark); font-size: 12px; }
+.table-scroll { overflow-x: auto; }
+.task-table { min-width: 855px; table-layout: fixed; font-size: 13px; }
+.c-check { width: 4.2%; }
+.c-task { width: 21%; }
+.c-range { width: 19%; }
+.c-mode { width: 12%; }
+.c-status { width: 12%; }
+.c-progress { width: 20.8%; }
+.c-actions { width: 11%; }
+.task-table th { color: #596b81; font-weight: 520; font-size: 12px; padding: 9px 10px; border-block: 1px solid var(--soft-line); background: #f4f7fb; }
+.task-table td { padding: 11px 10px; height: 59px; border-bottom: 1px solid var(--soft-line); }
+.task-table td:first-child, .task-table th:first-child { text-align: center; padding-inline: 5px; }
+.task-table tr:last-child td { border-bottom: 0; }
+.task-table tbody tr:hover { background: #f8faff; }
+.task-table tr.picked { background: #f2f6ff; }
+.task-id { font: 600 12.5px/1.6 var(--mono); color: #2b405b; }
+.task-id-button { display: inline-block; text-align: left; border: 0; padding: 0; background: none; }
+.task-id-button:hover { color: var(--blue); }
+.subline { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.ell { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.range-name { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; }
+.range-name .icon { width: 14px; height: 14px; color: #657a96; }
+.mode-text { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
+.mode-text .icon { width: 14px; height: 14px; color: #6b7d94; }
+.status-pill { display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; border-radius: 5px; padding: 2px 7px; font-size: 11.5px; font-weight: 550; }
+.status-pill.running { background: #edf2ff; color: #2b54ba; }
+.status-pill.good { background: #e8f5ef; color: #167453; }
+.status-pill.bad { background: #fceeed; color: #af3836; }
+.status-pill.stopped { background: #edf0f4; color: #5e6b7c; }
+.status-pill .status-dot { width: 5px; height: 5px; }
+.progress-cell { max-width: 175px; }
+.progress-head { display: flex; align-items: center; justify-content: space-between; gap: 7px; font-size: 11.5px; color: var(--muted); }
+.progress-head span:last-child { font-variant-numeric: tabular-nums; }
+.track { height: 4px; border-radius: 3px; background: #e7edf5; margin-top: 5px; overflow: hidden; }
+.track i { display: block; height: 100%; background: #5378e2; border-radius: inherit; }
+.outcome { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.outcome .icon { width: 14px; height: 14px; color: var(--green); }
+.outcome.bad .icon { color: var(--red); }
+.inline-actions { gap: 9px; }
+.inline-actions .text-button { padding-inline: 0; }
+.empty { padding: 26px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 7px; color: var(--muted); }
+.empty .icon { width: 24px; height: 24px; }
+.table-footer { border-top: 1px solid var(--soft-line); padding: 12px 23px; font-size: 12px; color: var(--muted); }
+.pagination { gap: 7px; }
+.pagination select { font-size: 12px; margin-right: 6px; }
+.pagination button, .icon-button { display: inline-grid; place-items: center; width: 29px; height: 29px; border: 1px solid var(--line); background: #fff; border-radius: 5px; }
+.pagination button .icon { width: 13px; height: 13px; }
+.pagination button:hover:not(:disabled) { background: var(--blue-tint); border-color: #b8c8e8; }
+#pageNumber { min-width: 33px; text-align: center; font: 12px var(--mono); color: #384e6a; }
+.modal, .drawer { padding: 0; color: var(--ink); background: #fff; border: 1px solid var(--line); box-shadow: 0 20px 75px #0b1b3c33; }
+.modal[open], .drawer[open] { display: flex; flex-direction: column; }
+body:has(dialog[open]) { overflow: hidden; }
+dialog::backdrop { background: #15263c72; }
+.modal { width: min(510px, calc(100vw - 26px)); max-height: min(86vh, 800px); max-height: min(86dvh, 800px); border-radius: 12px; margin: auto; }
+.modal-head { padding: 18px 20px 12px; align-items: flex-start; flex: 0 0 auto; }
+.modal-ident { align-items: center; }
+.modal-icon { width: 36px; height: 36px; border-radius: 9px; background: var(--blue-tint); color: var(--blue); }
+.modal-icon.risk { color: var(--red); background: #fbeceb; }
+.icon-button { border-color: transparent; color: var(--muted); }
+.modal-body, .drawer-body { overflow-y: auto; overscroll-behavior: contain; }
+.modal-body { padding: 2px 20px 17px; }
+.impact { padding: 11px 13px; font-size: 13px; line-height: 1.7; color: #334d81; background: #eff4ff; border: 1px solid #d9e4fc; border-radius: 6px; }
+.impact.risk { background: #fff3f1; border-color: #f0d7d3; color: #913c35; }
+.confirm-context { margin-block: 14px 11px; display: grid; gap: 6px; }
+.kv-inline { display: grid; grid-template-columns: 80px minmax(0,1fr); gap: 8px; align-items: baseline; font-size: 13px; }
+.kv-inline > span:first-child { color: var(--muted); }
+.kv-inline > span:last-child { overflow-wrap: anywhere; }
+.targets { display: grid; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.target-row { display: grid; grid-template-columns: minmax(115px,.8fr) minmax(0,1.7fr); gap: 10px; align-items: start; padding: 10px 12px; border-bottom: 1px solid var(--soft-line); }
+.target-row:last-child { border: none; }
+.target-name { font-size: 13px; font-weight: 600; }
+.target-name small { display: block; font: 11px/1.6 var(--mono); color: var(--muted); }
+.target-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.dialog-note, .dialog-intro { font-size: 12px; line-height: 1.65; color: var(--muted); }
+.dialog-note { margin-top: 11px; }
+.dialog-intro { margin-bottom: 12px; }
+.modal-footer { justify-content: flex-end; flex: 0 0 auto; padding: 13px 20px; background: #f8fafd; border-top: 1px solid var(--soft-line); }
+.form-field { display: grid; gap: 5px; font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+.form-field select { min-height: 34px; font-size: 13px; }
+.form-field code { font-size: 12px; color: var(--ink); }
+.drawer { position: fixed; inset: 0 0 0 auto; margin: 0; border-width: 0 0 0 1px; width: min(520px, 96vw); max-width: 100vw; height: 100%; max-height: 100%; }
+.drawer .modal-head { border-bottom: 1px solid var(--line); align-items: center; padding-block: 16px; }
+.drawer-body { flex: 1; padding: 18px 20px 25px; }
+.detail-top { padding: 13px; background: #f4f7fc; border: 1px solid var(--line); border-radius: 8px; }
+.detail-id { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 13px; justify-content: space-between; }
+.detail-id .task-id { font-size: 14px; }
+.detail-top .progress-cell { max-width: none; margin-top: 11px; }
+.detail-section { margin-top: 20px; }
+.detail-section h3 { margin-bottom: 9px; }
+.detail-data { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.detail-data > div { border: 1px solid var(--soft-line); padding: 7px 12px; border-radius: 5px; }
+.detail-data small { display: block; color: var(--muted); }
+.detail-data strong { font: 600 17px/1.45 var(--sans); font-variant-numeric: tabular-nums; }
+.detail-list { display: grid; row-gap: 8px; }
+.detail-list dt { color: var(--muted); }
+.detail-list dd { margin: 0; overflow-wrap: anywhere; }
+.detail-pair { display: grid; grid-template-columns: 92px minmax(0,1fr); gap: 10px; font-size: 13px; }
+.file-content { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--mono); color: var(--muted); padding: 9px 11px; background: #f5f7fb; border-radius: 5px; }
+.detail-error { padding: 10px; color: #903c36; font-size: 12px; border-radius: 5px; background: #fff2f0; overflow-wrap: anywhere; }
+.toast { position: fixed; max-width: calc(100vw - 32px); left: 50%; bottom: 25px; transform: translateX(-50%); display: flex; align-items: center; gap: 9px; background: #1d324b; color: #fff; border-radius: 7px; padding: 10px 17px; box-shadow: 0 5px 22px #182d4c30; font-size: 13px; z-index: 3; }
+.toast .icon { color: #86ddbb; }
+@media (min-width: 1550px) { .task-table td { height: 63px; } }
+@media (max-width: 1000px) {
+  .topbar-inner,.page { padding-inline: 23px; }
+  .catalog-card summary { gap: 7px; padding: 12px 10px; }
+  .metric { padding-inline: 16px; min-width: 72px; }
+  .c-task { width: 21.5%; } .c-range { width: 17%; } .c-actions { width: 12.5%; }
+  .scope-footer { flex-wrap: wrap; }
+}
+@media (max-width: 720px) {
+  .topbar-inner,.page { padding-inline: 15px; }
+  .topbar-inner { min-height: 48px; }
+  .brand { gap: 6px; } .brand strong { font-size: 20px; }
+  .brand-mark .icon { width: 25px; height: 25px; }
+  .product { font-size: 11px; }
+  .context { gap: 5px; } .context-ontology { font-size: 10px; }
+  .context-line { display: none; } .demo { font-size: 0; }
+  .page { padding-top: 21px; }
+  .page-heading { align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+  .metrics { gap: 11px; }
+  .metric, .metric:last-child { padding: 0 0 0 11px; min-width: 0; display: inline-flex; align-items: baseline; gap: 6px; }
+  .metric:first-child { padding-left: 0; }
+  .metric strong { font-size: 17px; }
+  .metric-label { font-size: 11px; }
+  .section-head, .scope-footer, .table-footer { padding-inline: 14px; }
+  .scope-panel > .section-head { align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+  .catalog-grid { grid-template-columns: 1fr; padding: 0 14px 13px; gap: 7px; }
+  .catalog-card summary { padding: 9px 10px; }
+  .catalog-card .obj-names { flex-direction: row; align-items: baseline; gap: 8px; }
+  .catalog-card .object-icon { width: 29px; height: 29px; border-radius: 6px; }
+  .catalog-card .object-icon .icon { width: 17px; height: 17px; }
+  .scope-footer { gap: 8px; }
+  .scope-actions { margin-left: auto; }
+  .custom-view { grid-template-columns: minmax(0, .8fr) minmax(0,1.35fr); margin: 0 14px 12px; }
+  .object-pane,.property-pane { padding: 9px; }
+  .object-row { padding-inline: 3px; gap: 5px; }
+  .object-row button small, .prop-data, .property-table td:nth-child(3) { display: none; }
+  .filters { padding-inline: 14px; gap: 7px; }
+  .more-filters,.batch-bar { margin-inline: 14px; }
+  .task-search { width: 100%; }
+}
+@media (max-width: 490px) {
+  .context-ontology .icon { display: none; }
+  .section-icon { width: 32px; height: 32px; }
+  .scope-panel > .section-head { display: grid; }
+  .segmented { justify-self: start; }
+  .scope-actions { width: 100%; justify-content: flex-end; gap: 6px; }
+  .scope-actions .button { flex: 1; padding-inline: 8px; }
+  .scope-footer { padding: 10px 12px 12px; }
+  .history-tools { gap: 6px; } .poll-hint { font-size: 10px; gap: 4px; }
+  .history-head { gap: 5px; }
+  .section-ident { gap: 7px; }
+  .custom-view { grid-template-columns: 1fr; }
+  .object-pane { border: 0; border-bottom: 1px solid var(--line); }
+  .object-row button small { display: inline; }
+  .prop-data, .property-table td:nth-child(3) { display: table-cell; }
+  .property-scroll { max-height: 190px; }
+  .filters .select-box { gap: 4px; padding-inline: 6px; }
+  .filter-more { padding-inline: 8px; }
+  .table-footer { padding-inline: 12px; }
+  .modal-head,.modal-footer,.drawer-body { padding-inline: 15px; }
+  .modal-body { padding-inline: 15px; }
+  .target-row { grid-template-columns: minmax(86px,.7fr) minmax(0,1.4fr); padding-inline: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; } }
+#toastBatch { border: 0; border-left: 1px solid #60738c; padding: 0 0 0 9px; background: transparent; color: #bad3ff; font-size: 12px; white-space: nowrap; }
+#toastBatch:hover { text-decoration: underline; }
+.maintenance-range { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
+.range-name strong { font-weight: 560; }
+
+.picked-review { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 12px; margin:0 23px 14px; padding:10px 12px; background:#f4f7fc; border:1px solid var(--soft-line); border-radius:6px; font-size:12px; }
+.picked-review > strong { color:var(--muted); white-space:nowrap; }
+.picked-groups { display:flex; flex-wrap:wrap; gap:5px 14px; }
+.picked-group { color:var(--muted); overflow-wrap:anywhere; }
+.picked-group b { color:var(--ink); margin-right:5px; }
+@media (max-width:720px) { .picked-review { margin-inline:14px; } }
+
+  </style>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+    <symbol id="i-brand" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m2.2 7.2 9.8-5.1 9.8 5.1-9.8 5.1Z" fill="currentColor" stroke-width="1.15"/><path d="m2.5 12 9.5 4.9 9.5-4.9M2.5 16.7l9.5 5 9.5-5" stroke-width="2.15"/></g></symbol>
+    <symbol id="i-flask" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6m-5 0v7L4.9 18a1.7 1.7 0 0 0 1.5 2.6h11.2a1.7 1.7 0 0 0 1.5-2.6L14 10V3M8 15h8"/></g></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2.5 8.7 4.8v9.4L12 21.5l-8.7-4.8V7.3L12 2.5ZM3.6 7.4l8.4 4.7 8.4-4.7M12 12v9"/></g></symbol>
+    <symbol id="i-scope" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/><rect x="8" y="8" width="8" height="8" rx="1.7"/></g></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8 9-5 9 5-9 5-9-5Zm0 4.7 9 4.9 9-4.9M3 17l9 5 9-5"/></g></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h2m4 0h12"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="18" r="2"/></g></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.7"/><path d="m16 16 4.7 4.7"/></g></symbol>
+    <symbol id="i-chevronDown" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g></symbol>
+    <symbol id="i-chevronLeft" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></g></symbol>
+    <symbol id="i-chevronRight" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></g></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5h17M9 6V4.8c0-.9.6-1.6 1.6-1.6h2.8c1 0 1.6.7 1.6 1.6V6M6 7l.8 12a1.9 1.9 0 0 0 2 1.8h6.4a1.9 1.9 0 0 0 2-1.8L18 7m-8 3.2v7.2m4-7.2v7.2"/></g></symbol>
+    <symbol id="i-import" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M4 15v3.5c0 1.1.8 2 2 2h12c1.2 0 2-.9 2-2V15"/></g></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h1m3 0h4M8 12h1m3 0h4M8 16h1m3 0h4"/></g></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 9a8.3 8.3 0 0 0-14-3.2L3.5 8.5M3.5 3.9v4.7h4.7M4 15a8.3 8.3 0 0 0 14 3.2l2.5-2.7m0 4.6v-4.7h-4.7"/></g></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5Z"/></g></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/></g></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M18 6 6 18"/></g></symbol>
+    <symbol id="i-checkCircle" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.8"/><path d="m8 12 2.6 2.8 5.6-6"/></g></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="13" height="13" rx="2"/><rect x="9" y="9" width="6" height="6" rx=".7"/><path d="M9 2.5v3m6-3v3M9 18.5v3m6-3v3M2.5 9h3m-3 6h3m13-6h3m-3 6h3"/></g></symbol>
+    <symbol id="i-site" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12 10-4.2 11m4.2-11 4.2 11m-6.9-4h5.4M6.9 5.1a6.2 6.2 0 0 0 0 8.8m10.2-8.8a6.2 6.2 0 0 1 0 8.8M4.1 2.7a10 10 0 0 0 0 13.7m15.8-13.7a10 10 0 0 1 0 13.7"/><circle cx="12" cy="9" r="1.7"/></g></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.2"/><path d="M5 20v-1.4c0-3.4 3.1-5.6 7-5.6s7 2.2 7 5.6V20H5Z"/></g></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.8"/><path d="M12 6.9v5.6l3.5 1.8"/></g></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m10.4 4.2-8 13.8c-.7 1.3.1 2.8 1.6 2.8h16c1.5 0 2.3-1.5 1.6-2.8l-8-13.8a1.9 1.9 0 0 0-3.2 0Z"/><path d="M12 9v4.4m0 3.1h.01"/></g></symbol>
+    <symbol id="i-add" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9m-4.5-4.5h9M4 15v3.5c0 1.1.8 2 2 2h12c1.2 0 2-.9 2-2V15"/></g></symbol>
+  </defs></svg>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-brand"></use></svg></span><strong>SGR</strong><span class="brand-divider"></span><span class="product">语义索引控制台</span></div>
+      <div class="context"><span class="demo"><svg class="icon" aria-hidden="true"><use href="#i-flask"></use></svg> 本地演示</span><span class="context-line"></span><span class="context-ontology" title="本体 ID：dtmi.ontology.65313863.1"><svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg> Device_Ontology</span></div>
+    </div>
+  </header>
+  <main class="page">
+    <header class="page-heading">
+      <div>
+        <h1>属性值语义索引</h1>
+        <p>按对象和属性抽取业务数据，构建与维护语义索引。</p>
+      </div>
+      <div class="metrics" aria-label="本体任务概览">
+        <button class="metric" data-summary="all" type="button"><span class="metric-label"><i class="status-dot neutral"></i>全部任务</span><strong id="metricAll">0</strong></button>
+        <button class="metric" data-summary="running" type="button"><span class="metric-label"><i class="status-dot blue"></i>进行中</span><strong id="metricRunning">0</strong></button>
+        <button class="metric" data-summary="failed" type="button"><span class="metric-label"><i class="status-dot red"></i>失败</span><strong id="metricFailed">0</strong></button>
+      </div>
+    </header>
+
+    <section class="panel scope-panel" aria-labelledby="scopeHeading">
+      <div class="section-head">
+        <div class="section-ident"><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="#i-scope"></use></svg></span><div><h2 id="scopeHeading">执行范围</h2><p id="scopeHelp">覆盖当前本体中已启用语义检索的全部属性。</p></div></div>
+        <div class="segmented" role="group" aria-label="选择执行范围">
+          <button id="modeAll" data-mode="all" aria-pressed="true" type="button"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg> 全部对象属性</button>
+          <button id="modeCustom" data-mode="custom" aria-pressed="false" type="button"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg> 指定对象属性</button>
+        </div>
+      </div>
+      <div id="catalogView" class="catalog-grid"></div>
+      <div id="customView" class="custom-view" hidden>
+        <section class="object-pane" aria-labelledby="objectHeading">
+          <div class="pane-head"><h3 id="objectHeading">对象</h3><span id="objectCount" class="muted"></span></div>
+          <div class="search-box compact"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><input id="objectSearch" aria-label="搜索对象" placeholder="搜索对象名称或 ID" type="search" autocomplete="off"></div>
+          <div class="pane-select"><label><input id="allObjects" type="checkbox">全选当前对象</label></div>
+          <div id="objectList" class="object-list"></div>
+        </section>
+        <section class="property-pane" aria-labelledby="propertyHeading">
+          <div class="pane-head"><h3 id="propertyHeading">语义属性</h3><span id="propertyCount" class="muted"></span></div>
+          <div class="search-box compact"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><input id="propertySearch" aria-label="搜索当前对象的属性" placeholder="搜索属性名称或 ID" type="search" autocomplete="off"></div>
+          <div class="property-scroll"><table class="property-table">
+            <thead><tr><th class="prop-check"><input type="checkbox" id="allProperties" aria-label="全选当前显示的属性" title="全选当前显示的属性"></th><th>语义属性</th><th class="prop-data">数据类型</th></tr></thead>
+            <tbody id="propertyBody"></tbody>
+          </table></div>
+        </section>
+      </div>
+      <div id="pickedReview" class="picked-review" hidden><strong>已选属性</strong><div id="pickedGroups" class="picked-groups"></div></div>
+      <div class="scope-footer">
+        <div class="scope-total" aria-live="polite"><svg class="icon" aria-hidden="true"><use href="#i-scope"></use></svg><span id="scopeTotal"></span><button class="text-button" id="clearSelection" type="button" hidden>取消勾选</button></div>
+        <div class="scope-actions">
+          <button class="quiet-button" id="openOptions" type="button">其他导入</button>
+          <button class="button danger-outline" id="quickClear" type="button"><svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg><span id="clearLabel">清理全部实例索引</span></button>
+          <button class="button primary" id="quickImport" type="button"><svg class="icon" aria-hidden="true"><use href="#i-import"></use></svg><span id="importLabel">一键全量导入</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel history" id="history" aria-labelledby="historyHeading">
+      <div class="section-head history-head">
+        <div class="section-ident"><span class="section-icon history-icon"><svg class="icon" aria-hidden="true"><use href="#i-tasks"></use></svg></span><h2 id="historyHeading">任务记录</h2></div>
+        <div class="history-tools"><span id="pollHint" class="poll-hint"></span><button id="refresh" type="button" class="button small"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>刷新</button></div>
+      </div>
+      <div class="filters">
+        <div class="search-box task-search"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><input id="taskSearch" type="search" placeholder="搜索任务 ID、对象或属性" aria-label="搜索任务 ID、对象或属性" autocomplete="off"></div>
+        <label class="select-box"><span>操作</span><select id="operationFilter" aria-label="筛选操作类型">
+          <option value="">全部操作</option><option value="FULL_REPLACE">全量导入</option><option value="SCOPED_REPLACE">按属性重建</option><option value="SCOPED_CLEAR">按属性清理</option><option value="CLEAR">全量清理</option><option value="INCREMENTAL">增量导入</option>
+        </select><svg class="icon" aria-hidden="true"><use href="#i-chevronDown"></use></svg></label>
+        <label class="select-box"><span>状态</span><select id="statusFilter" aria-label="筛选任务状态">
+          <option value="">全部状态</option><option value="running">进行中</option><option value="1">构建成功</option><option value="2">构建失败</option><option value="3">已取消</option><option value="4">清理成功</option><option value="5">清理失败</option><option value="failed">全部失败</option>
+        </select><svg class="icon" aria-hidden="true"><use href="#i-chevronDown"></use></svg></label>
+        <button class="button filter-more" id="toggleFilters" type="button" aria-expanded="false" aria-controls="moreFilters"><svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg>更多筛选<span class="filter-indicator" id="filterIndicator" hidden></span></button>
+        <button class="text-button" id="resetFilters" type="button" hidden>重置筛选</button>
+      </div>
+      <div class="more-filters" id="moreFilters" hidden>
+        <label>数据类型<select id="typeFilter"><option value="">全部类型</option><option value="INSTANCE_VALUE">属性实例值</option><option value="METADATA_ENUM">元数据枚举</option></select></label>
+        <label>创建日期从<input type="date" id="dateFrom"></label><label>至<input type="date" id="dateTo"></label>
+        <span id="dateError" class="form-error" role="status"></span>
+      </div>
+      <div id="batchBar" class="batch-bar" hidden><span id="batchCount"></span><button id="retrySelected" type="button" class="text-button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>批量重试</button><button id="cancelSelected" type="button" class="text-button"><svg class="icon" aria-hidden="true"><use href="#i-stop"></use></svg>批量取消</button><button id="unselectTasks" type="button" class="text-button">清空选择</button></div>
+      <div class="table-scroll" role="region" tabindex="0" aria-label="任务表格">
+        <table class="task-table">
+          <colgroup><col class="c-check"><col class="c-task"><col class="c-range"><col class="c-mode"><col class="c-status"><col class="c-progress"><col class="c-actions"></colgroup>
+          <thead><tr>
+            <th><input id="checkPage" type="checkbox" aria-label="选择本页可操作的任务" title="选择本页可操作的任务"></th>
+            <th>任务 ID / 创建时间</th><th>对象与属性</th><th>操作类型</th><th>任务状态</th><th>执行进度</th><th>操作</th>
+          </tr></thead>
+          <tbody id="taskBody"></tbody>
+        </table>
+      </div>
+      <div id="historyEmpty" class="empty" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><strong>暂无匹配任务</strong><button type="button" id="emptyReset" class="text-button">重置筛选</button></div>
+      <div class="table-footer"><span id="resultCount"></span><div class="pagination">
+        <select id="pageSize" aria-label="每页任务数"><option value="5">5 条 / 页</option><option selected value="10">10 条 / 页</option><option value="20">20 条 / 页</option><option value="50">50 条 / 页</option></select>
+        <button type="button" id="prevPage" aria-label="上一页"><svg class="icon" aria-hidden="true"><use href="#i-chevronLeft"></use></svg></button><span id="pageNumber"></span><button type="button" id="nextPage" aria-label="下一页"><svg class="icon" aria-hidden="true"><use href="#i-chevronRight"></use></svg></button>
+      </div></div>
+    </section>
+  </main>
+
+  <dialog id="optionsDialog" aria-labelledby="optionsHeading" class="modal">
+    <div class="modal-head"><div class="modal-ident"><span class="modal-icon"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg></span><h2 id="optionsHeading">其他导入</h2></div><button class="icon-button" type="button" data-close="optionsDialog" aria-label="关闭导入选项"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <div class="modal-body">
+      <p id="optionsScope" class="dialog-intro"></p>
+      <label class="form-field">导入模式<select id="optionMode"><option value="INCREMENTAL">增量导入</option><option value="FULL_REPLACE">全量导入</option></select></label>
+      <label class="form-field">数据来源<select id="optionSource"><option value="OAC">OAC 按本体绑定抽取</option><option value="MINIO">MinIO CSV</option></select></label>
+      <div class="form-field" id="csvHint" hidden><span>示例 CSV 文件</span><code>demo/instance-values.csv</code></div>
+    </div>
+    <div class="modal-footer"><button type="button" class="button" data-close="optionsDialog">取消</button><button id="reviewOptions" type="button" class="button primary">核对导入范围</button></div>
+  </dialog>
+  <dialog id="confirmDialog" aria-labelledby="confirmHeading" aria-describedby="confirmImpact" class="modal">
+    <div class="modal-head"><div class="modal-ident"><span id="confirmIcon" class="modal-icon"></span><h2 id="confirmHeading"></h2></div><button type="button" class="icon-button" data-close="confirmDialog" aria-label="关闭确认框"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <div class="modal-body">
+      <div id="confirmImpact" class="impact"></div>
+      <div id="confirmContext" class="confirm-context"></div>
+      <div id="confirmTargets"></div>
+      <p id="confirmNote" class="dialog-note"></p>
+    </div>
+    <div class="modal-footer"><button type="button" class="button" id="cancelConfirm" data-close="confirmDialog" autofocus>取消</button><button id="confirmSubmit" type="button" class="button primary"></button></div>
+  </dialog>
+  <dialog id="detailDialog" class="drawer" aria-labelledby="detailHeading">
+    <div class="modal-head"><div class="modal-ident"><span class="modal-icon"><svg class="icon" aria-hidden="true"><use href="#i-tasks"></use></svg></span><h2 id="detailHeading">任务详情</h2></div><button type="button" class="icon-button" data-close="detailDialog" aria-label="关闭任务详情" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <div class="drawer-body" id="detailBody"></div>
+    <div class="modal-footer"><button type="button" class="button" data-close="detailDialog">关闭</button></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden><svg class="icon" aria-hidden="true"><use href="#i-checkCircle"></use></svg><span id="toastText"></span><button type="button" id="toastBatch" hidden>查看本次任务</button></div>
+  <script>
+  'use strict';
+  const HISTORY = [
+    {
+      taskId: 'task-20261202-0001', dataType: 'INSTANCE_VALUE', sourceType: 'MINIO',
+      importMode: 'FULL_REPLACE', status: 0, stage: 'EMBEDDING',
+      totalCount: 500000, successCount: 312000, failedCount: 0, skippedCount: 1200,
+      retryCount: 0, errorCode: '', errorMessage: '',
+      createTime: '2026-12-02 09:12:31', startTime: '2026-12-02 09:12:35',
+      updateTime: '2026-12-02 09:18:02', completionTime: '',
+      fileList: 'instance/tenant-a/task-20261202-0001/part-01.csv\ninstance/tenant-a/task-20261202-0001/part-02.csv',
+      errFileList: ''
+    },
+    {
+      taskId: 'task-20261202-0002', dataType: 'METADATA_ENUM', sourceType: 'MINIO',
+      importMode: 'INCREMENTAL', status: 2, stage: 'FINISHED',
+      totalCount: 8600, successCount: 8200, failedCount: 400, skippedCount: 0,
+      retryCount: 1, errorCode: 'INDEX_VERIFY_MISMATCH', errorMessage: 'Gauss 行数与 OpenSearch 父文档数不一致',
+      createTime: '2026-12-02 08:40:11', startTime: '2026-12-02 08:40:15',
+      updateTime: '2026-12-02 08:44:20', completionTime: '2026-12-02 08:44:20',
+      fileList: 'enum/tenant-a/task-20261202-0002/enum.csv',
+      errFileList: 'enum/tenant-a/task-20261202-0002/error.csv'
+    },
+    {
+      taskId: 'task-20261201-0018', dataType: 'INSTANCE_VALUE', sourceType: 'MINIO',
+      importMode: 'INCREMENTAL', status: 1, stage: 'FINISHED',
+      totalCount: 12000, successCount: 12000, failedCount: 0, skippedCount: 30,
+      retryCount: 0, errorCode: '', errorMessage: '',
+      createTime: '2026-12-01 17:02:09', startTime: '2026-12-01 17:02:12',
+      updateTime: '2026-12-01 17:03:01', completionTime: '2026-12-01 17:03:01',
+      fileList: 'instance/tenant-a/task-20261201-0018/part-01.csv',
+      errFileList: ''
+    },
+    {
+      taskId: 'task-20261201-0011', dataType: 'INSTANCE_VALUE', sourceType: 'MINIO',
+      importMode: 'CLEAR', status: 3, stage: 'FINISHED',
+      totalCount: 0, successCount: 0, failedCount: 0, skippedCount: 0,
+      retryCount: 0, errorCode: '', errorMessage: '',
+      createTime: '2026-12-01 15:20:44', startTime: '2026-12-01 15:20:45',
+      updateTime: '2026-12-01 15:21:10', completionTime: '2026-12-01 15:21:10',
+      fileList: '', errFileList: ''
+    },
+    {
+      taskId: 'task-20261201-0009', dataType: 'INSTANCE_VALUE', sourceType: 'MINIO',
+      importMode: 'CLEAR', status: 4, stage: 'FINISHED',
+      totalCount: 0, successCount: 0, failedCount: 0, skippedCount: 0,
+      retryCount: 0, errorCode: '', errorMessage: '',
+      createTime: '2026-12-01 11:05:02', startTime: '2026-12-01 11:05:03',
+      updateTime: '2026-12-01 11:05:09', completionTime: '2026-12-01 11:05:09',
+      fileList: '', errFileList: ''
+    },
+  ];
+  const ONTOLOGY = {name: 'Device_Ontology', id: 'dtmi.ontology.65313863.1'};
+  const OBJECTS = [
+    {id: 'ot_device', name: 'Device', label: '设备', icon: 'cpu', theme: 'device', properties: [
+      {id: 'p_brand', name: 'brand', label: '品牌', retrieval: {enabled: true}},
+      {id: 'p_model', name: 'model', label: '型号', retrieval: {enabled: true}},
+      {id: 'p_vendor', name: 'vendor', label: '厂商', retrieval: {enabled: false}},
+      {id: 'p_status', name: 'status', label: '状态', retrieval: {enabled: true}}
+    ]},
+    {id: 'ot_site', name: 'Site', label: '站点', icon: 'site', theme: 'site', properties: [
+      {id: 'p_supplier', name: 'supplier', label: '供应商', retrieval: {enabled: true}},
+      {id: 'p_site_name', name: 'siteName', label: '站点名称', retrieval: {enabled: true}}
+    ]},
+    {id: 'ot_subscriber', name: 'Subscriber', label: '用户', icon: 'user', theme: 'subscriber', properties: [
+      {id: 'p_sub_id', name: 'subscriberId', label: '用户标识', retrieval: {enabled: true}},
+      {id: 'p_sub_level', name: 'subLevel', label: '用户等级', retrieval: {enabled: true}}
+    ]}
+  ];
+  // 独立 HTML 使用内嵌行模拟业务源与已上传的 CSV。OMS 提供属性和绑定元数据。索引以对象、属性两级键隔离。
+  const BUSINESS_ROWS = {
+    ot_device: [
+      {p_brand:'Atlas', p_model:'R10', p_vendor:'锐联', p_status:'在线'},
+      {p_brand:'Atlas', p_model:'R20', p_vendor:'锐联', p_status:'在线'},
+      {p_brand:'Nova', p_model:'S10', p_vendor:'星河', p_status:'离线'},
+      {p_brand:'Nova', p_model:'S20', p_vendor:'星河', p_status:'维护'},
+      {p_brand:'Iris', p_model:'R10', p_vendor:'锐联', p_status:'在线'}
+    ],
+    ot_site: [
+      {p_supplier:'东区运维', p_site_name:'滨江一站'}, {p_supplier:'东区运维', p_site_name:'滨江二站'},
+      {p_supplier:'西区运维', p_site_name:'西湖一站'}
+    ],
+    ot_subscriber: [
+      {p_sub_id:'U1001', p_sub_level:'标准'}, {p_sub_id:'U1002', p_sub_level:'金卡'},
+      {p_sub_id:'U1003', p_sub_level:'金卡'}, {p_sub_id:'U1004', p_sub_level:'银卡'}
+    ]
+  };
+  const CSV_ROWS = {
+    ot_device: [{p_brand:'Vela', p_model:'T30', p_vendor:'海光', p_status:'在线'}],
+    ot_site: [{p_supplier:'南区运维', p_site_name:'南城站'}],
+    ot_subscriber: [{p_sub_id:'U2001', p_sub_level:'标准'}]
+  };
+  const MODES = {
+    FULL_REPLACE: {name:'全量导入', icon:'import'}, CLEAR: {name:'全量清理', icon:'trash'},
+    SCOPED_CLEAR: {name:'按属性清理', icon:'trash'}, SCOPED_REPLACE: {name:'按属性重建', icon:'import'},
+    INCREMENTAL: {name:'增量导入', icon:'add'}
+  };
+  const TYPES = {INSTANCE_VALUE:'属性实例值', METADATA_ENUM:'元数据枚举'};
+  const STATUSES = ['构建中','构建成功','构建失败','已取消','清理成功','清理失败'];
+  const STAGES = {
+    QUEUED:'等待先前任务', VALIDATING:'校验任务', EXTRACTING:'抽取属性值', READING_CSV:'读取 CSV',
+    EMBEDDING:'向量化', WRITING_VECTOR_AND_SEARCH:'写入索引', CLEARING:'清理索引',
+    VERIFY:'一致性校验', PUBLISH:'发布索引', FINISHED:'已结束'
+  };
+  const TICK_MS = 5000;
+  const SESSION_KEY = 'sgr-index-tasks.device-ontology.demo.v1';
+  const $ = id => document.getElementById(id);
+  const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+  })[c]);
+  const fmt = n => Number(n || 0).toLocaleString('zh-CN');
+  const objectById = id => OBJECTS.find(o => o.id === id);
+  const propById = (o, id) => o?.properties.find(p => p.id === id);
+  const isSemantic = p => p?.retrieval?.enabled === true;
+  const semanticProperties = o => (o?.properties ?? []).filter(isSemantic);
+  const semanticObjects = () => OBJECTS.filter(o => semanticProperties(o).length > 0);
+  function validSemanticTarget(t) {
+    const o = objectById(t.objectTypeId);
+    return Array.isArray(t.propertyIds) && t.propertyIds.length > 0 &&
+      t.propertyIds.every(id => isSemantic(propById(o,id)));
+  }
+  const propTotal = targets => targets.reduce((sum,t) => sum + t.propertyIds.length, 0);
+  const retryable = t => t.status === 2 || t.status === 5;
+  const isClear = mode => mode === 'CLEAR' || mode === 'SCOPED_CLEAR';
+  const globalClear = t => t.importMode === 'CLEAR' && t.scopeKind === 'ONTOLOGY';
+  const eligible = t => t.status === 0 || retryable(t);
+
+  function localTime(ms = Date.now()) {
+    const d = new Date(ms);
+    const two = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${two(d.getMonth()+1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  }
+  function uid() {
+    return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+  }
+  function valuesFor(rows, propertyIds) {
+    return Object.fromEntries(propertyIds.map(id => [id, [...new Set(rows.map(r => r[id]).filter(v => v != null && v !== ''))]]));
+  }
+  function emptyTask() {
+    return {dataType:'INSTANCE_VALUE', sourceType:'OAC', importMode:'FULL_REPLACE', status:0, stage:'VALIDATING',
+      retryCount:0, totalCount:0, successCount:0, failedCount:0, skippedCount:0, errorCode:'', errorMessage:'',
+      createTime:'', startTime:'', updateTime:'', completionTime:'', fileList:'', errFileList:''};
+  }
+  function initialState() {
+    const index = {};
+    for (const o of OBJECTS) index[o.id] = valuesFor(BUSINESS_ROWS[o.id], semanticProperties(o).map(p => p.id));
+    const samples = [
+      {objectTypeId:'ot_device', propertyIds:['p_brand','p_model'], taskId:'task-20261203-0002'},
+      {objectTypeId:'ot_site', propertyIds:['p_site_name'], taskId:'task-20261203-0001'}
+    ].map(t => {
+      const total = Object.values(valuesFor(BUSINESS_ROWS[t.objectTypeId], t.propertyIds)).reduce((n,v) => n + v.length, 0);
+      return {...emptyTask(), ...t, status:1, stage:'FINISHED', totalCount:total, successCount:total,
+        batchId:'batch-demo-1203', requestId:`demo-${t.objectTypeId}`, createTime:'2026-12-03 09:36:12',
+        startTime:'2026-12-03 09:36:13', updateTime:'2026-12-03 09:36:24', completionTime:'2026-12-03 09:36:24'};
+    });
+    const history = HISTORY.map(t => ({...t, nextAt:t.status === 0 ? Date.now() + TICK_MS : null}));
+    return {index, tasks:[...samples,...history]};
+  }
+  function readState() {
+    try {
+      const s = JSON.parse(sessionStorage.getItem(SESSION_KEY));
+      if (Array.isArray(s?.tasks) && OBJECTS.every(o => s.index?.[o.id])) {
+        for (const t of s.tasks) {
+          // Old per-object demo tasks already have a frozen scope. Never widen them on retry.
+          if (t.importMode === 'CLEAR' && t.objectTypeId && t.propertyIds?.length) t.importMode = 'SCOPED_CLEAR';
+          if (t.importMode === 'FULL_REPLACE' && t.scopeType === '指定对象属性' && t.objectTypeId && t.propertyIds?.length) t.importMode = 'SCOPED_REPLACE';
+        }
+        return s;
+      }
+    } catch { /* 受限预览环境使用内存状态。 */ }
+    return initialState();
+  }
+  const state = readState();
+  function saveState() {
+    try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(state)); } catch { /* 当前页面仍可继续操作。 */ }
+  }
+  function findTask(id) { return state.tasks.find(t => t.taskId === id); }
+  function setCheck(el, count, total) {
+    el.checked = total > 0 && count === total;
+    el.indeterminate = count > 0 && count < total;
+    el.disabled = total === 0;
+  }
+  function restoreFocus(id) {
+    const node = id && $(id);
+    if (node && !node.disabled && node.getClientRects().length) node.focus({preventScroll:true});
+  }
+  function notify(message, batchId = '') {
+    window.clearTimeout(notify.timeout);
+    $('toastText').textContent = message;
+    $('toastBatch').hidden = !batchId;
+    $('toastBatch').dataset.batch = batchId;
+    $('toast').hidden = false;
+    notify.timeout = window.setTimeout(() => { $('toast').hidden = true; }, batchId ? 8500 : 4200);
+  }
+  function propChip(o, id) {
+    const p = propById(o,id);
+    return `<span class="prop-chip" title="${esc(p ? `${p.label} · ${id}` : id)}">${esc(p?.name ?? id)}</span>`;
+  }
+  function targetsHtml(targets) {
+    return `<div class="targets">${targets.map(t => {
+      const o = objectById(t.objectTypeId);
+      return `<div class="target-row"><span class="target-name">${esc(o?.label ?? t.objectTypeId)}<small>${esc(o?.name ?? '')}</small></span>
+        <div class="target-chips">${t.propertyIds.map(p => propChip(o,p)).join('')}</div></div>`;
+    }).join('')}</div>`;
+  }
+  const previousScope = state.scope ?? {};
+  let scopeMode = previousScope.mode === 'custom' ? 'custom' : 'all';
+  let activeObject = objectById(previousScope.activeObject)?.id ?? semanticObjects()[0]?.id ?? '';
+  const chosen = new Map(OBJECTS.map(o => {
+    const rememberedIds = previousScope.properties?.[o.id] ?? [];
+    return [o.id, new Set(semanticProperties(o).filter(p => Array.isArray(rememberedIds) && rememberedIds.includes(p.id)).map(p => p.id))];
+  }));
+  function currentTargets() {
+    return OBJECTS.map(o => ({
+      objectTypeId:o.id,
+      propertyIds:semanticProperties(o).filter(p => scopeMode === 'all' || chosen.get(o.id).has(p.id)).map(p => p.id)
+    })).filter(t => t.propertyIds.length);
+  }
+  function allIndexTargets() {
+    const keys = new Set([...OBJECTS.map(o => o.id), ...Object.keys(state.index)]);
+    return [...keys].map(objectTypeId => ({
+      objectTypeId,
+      propertyIds:[...new Set([...semanticProperties(objectById(objectTypeId)).map(p => p.id),
+        ...Object.keys(state.index[objectTypeId] ?? {})])]
+    })).filter(t => t.propertyIds.length);
+  }
+  function indexedCount(targets) {
+    return targets.reduce((total,t) => total + t.propertyIds.reduce((n,id) =>
+      n + (state.index[t.objectTypeId]?.[id]?.length ?? 0), 0), 0);
+  }
+  function matches(input, ...parts) {
+    const query = input.trim().toLowerCase();
+    return parts.some(p => String(p ?? '').toLowerCase().includes(query));
+  }
+  function visibleObjects() {
+    return semanticObjects().filter(o => matches($('objectSearch').value, o.name, o.label, o.id));
+  }
+  function visibleProps(o) {
+    return semanticProperties(o).filter(p => matches($('propertySearch').value, p.name, p.label, p.id));
+  }
+  function drawCatalog() {
+    $('catalogView').innerHTML = semanticObjects().map(o => `<details class="catalog-card">
+      <summary aria-label="${o.name}，查看 ${semanticProperties(o).length} 个属性"><span class="object-icon ${o.theme}">${icon(o.icon)}</span>
+      <span class="obj-names"><strong>${o.label}</strong><small>${o.name}</small></span>
+      <span class="prop-badge">${semanticProperties(o).length} 个属性</span>${icon('chevronDown')}</summary>
+      <div class="catalog-chips">${semanticProperties(o).map(p => propChip(o,p.id)).join('')}</div></details>`).join('') || '<p class="no-matches">当前本体暂无开启「是否语义字段」的属性</p>';
+  }
+  function drawPicker() {
+    const focusId = $('customView').contains(document.activeElement) ? document.activeElement.id : '';
+    const visible = visibleObjects();
+    if (!visible.some(o => o.id === activeObject)) {
+      activeObject = visible[0]?.id ?? '';
+      $('propertySearch').value = '';
+    }
+    const active = objectById(activeObject);
+    $('objectCount').textContent = `${visible.length} 个对象`;
+    $('objectList').innerHTML = visible.map(o => `<div class="object-row ${o === active ? 'active' : ''}">
+      <input type="checkbox" id="objCheck-${o.id}" data-object-check="${o.id}" aria-label="勾选 ${o.name} 的全部属性">
+      <button type="button" id="objShow-${o.id}" data-object-show="${o.id}" aria-pressed="${o === active}" aria-label="查看 ${o.name} 的属性">
+      ${o.label}<small>${o.name}</small><span class="count">${chosen.get(o.id).size}/${semanticProperties(o).length}</span>${icon('chevronRight')}</button></div>`).join('') || '<p class="no-matches">未找到对象</p>';
+    for (const o of visible) setCheck($(`objCheck-${o.id}`), chosen.get(o.id).size, semanticProperties(o).length);
+    setCheck($('allObjects'), visible.reduce((sum,o) => sum + chosen.get(o.id).size, 0), visible.reduce((sum,o) => sum + semanticProperties(o).length, 0));
+    const props = visibleProps(active);
+    $('propertyHeading').textContent = active ? `${active.name} 的语义属性` : '语义属性';
+    $('propertyCount').textContent = active ? `已选 ${chosen.get(active.id).size} / ${semanticProperties(active).length}` : '';
+    $('propertySearch').disabled = !active;
+    $('propertyBody').innerHTML = props.map(p => `<tr>
+      <td><input type="checkbox" id="prop-${active.id}-${p.id}" data-prop="${p.id}" data-owner="${active.id}" aria-label="选择 ${active.name}.${p.name}" ${chosen.get(active.id).has(p.id) ? 'checked' : ''}></td>
+      <td><label for="prop-${active.id}-${p.id}" title="${p.id}"><code>${p.name}</code><span class="muted">${p.label}</span></label></td>
+      <td><span class="muted mono">string</span></td></tr>`).join('') ||
+      `<tr><td colspan="3" class="no-matches">${active ? '未找到匹配的属性' : '无匹配对象'}</td></tr>`;
+    setCheck($('allProperties'), props.filter(p => chosen.get(active.id).has(p.id)).length, props.length);
+    if (focusId && document.activeElement.id !== focusId) restoreFocus(focusId);
+  }
+  function drawScope() {
+    for (const o of OBJECTS) {
+      const selected = chosen.get(o.id);
+      for (const id of selected) if (!isSemantic(propById(o,id))) selected.delete(id);
+    }
+    const all = scopeMode === 'all';
+    $('modeAll').setAttribute('aria-pressed', String(all));
+    $('modeCustom').setAttribute('aria-pressed', String(!all));
+    $('scopeHelp').textContent = all ? '覆盖当前本体中已启用语义检索的全部属性。' : '仅列出已开启「是否语义字段」的属性。勾选对象可全选，点击对象名可逐项选择。';
+    $('catalogView').hidden = !all;
+    $('customView').hidden = all;
+    if (!all) drawPicker();
+    const targets = currentTargets();
+    const n = propTotal(targets);
+    $('scopeTotal').innerHTML = n ? `${all ? '全部范围' : '已选范围'}&ensp;<b>${targets.length}</b> 个对象&ensp;·&ensp;<b>${n}</b> 个属性` : '请选择至少一个对象属性';
+    $('clearSelection').hidden = all || !n;
+    $('pickedReview').hidden = all || !n;
+    $('pickedGroups').innerHTML = all ? '' : targets.map(t => {
+      const o = objectById(t.objectTypeId);
+      const names = t.propertyIds.map(id => propById(o,id).name).join('、');
+      return `<span class="picked-group"><b>${esc(o.name)}</b>${esc(names)}</span>`;
+    }).join('');
+    $('clearLabel').textContent = all ? '清理全部实例索引' : '清理所选索引';
+    $('importLabel').textContent = all ? '一键全量导入' : '创建所选索引';
+    $('quickClear').disabled = all ? !allIndexTargets().length : !n;
+    for (const id of ['quickImport','openOptions']) $(id).disabled = !n;
+    state.scope = {mode:scopeMode, activeObject, properties:Object.fromEntries([...chosen].map(([id,props]) => [id,[...props]]))};
+    saveState();
+  }
+  function changeObject(id) {
+    if (activeObject !== id) $('propertySearch').value = '';
+    activeObject = id;
+  }
+  function chooseProps(o, props, checked) {
+    const set = chosen.get(o.id);
+    for (const p of props) {
+      if (checked && isSemantic(propById(o,p.id))) set.add(p.id);
+      else set.delete(p.id);
+    }
+  }
+  document.querySelector('.segmented').addEventListener('click', e => {
+    const b = e.target.closest('[data-mode]');
+    if (b) { scopeMode = b.dataset.mode; drawScope(); }
+  });
+  $('objectList').addEventListener('click', e => {
+    const b = e.target.closest('[data-object-show]');
+    if (b) { changeObject(b.dataset.objectShow); drawScope(); }
+  });
+  $('objectList').addEventListener('change', e => {
+    const o = objectById(e.target.dataset.objectCheck);
+    if (o) { changeObject(o.id); chooseProps(o,semanticProperties(o),e.target.checked); drawScope(); }
+  });
+  $('propertyBody').addEventListener('change', e => {
+    const o = objectById(e.target.dataset.owner);
+    const p = propById(o,e.target.dataset.prop);
+    if (p) { chooseProps(o,[p],e.target.checked); drawScope(); }
+  });
+  $('allObjects').addEventListener('change', e => {
+    for (const o of visibleObjects()) chooseProps(o,semanticProperties(o),e.target.checked);
+    drawScope();
+  });
+  $('allProperties').addEventListener('change', e => {
+    const o = objectById(activeObject);
+    if (o) { chooseProps(o,visibleProps(o),e.target.checked); drawScope(); }
+  });
+  $('objectSearch').addEventListener('input', drawPicker);
+  $('propertySearch').addEventListener('input', drawPicker);
+  $('clearSelection').addEventListener('click', () => { for (const ids of chosen.values()) ids.clear(); drawScope(); });
+
+  let pollTimer = 0;
+  function promoteQueued(now) {
+    const running = state.tasks.filter(t => t.status === 0 && t.stage !== 'QUEUED');
+    if (running.some(globalClear)) return;
+    const active = new Set(running.filter(t => t.objectTypeId).map(t => t.objectTypeId));
+    for (const t of [...state.tasks].reverse()) {
+      if (t.status !== 0 || t.stage !== 'QUEUED') continue;
+      // A whole-ontology operation waits for earlier scoped writes and holds back later ones.
+      if (globalClear(t) && active.size) break;
+      if (active.has(t.objectTypeId)) continue;
+      t.stage = 'VALIDATING';
+      t.startTime = t.updateTime = localTime(now);
+      t.nextAt = now + TICK_MS;
+      if (globalClear(t)) break;
+      active.add(t.objectTypeId);
+    }
+  }
+  function setFinished(t, now) {
+    t.status = isClear(t.importMode) ? 4 : 1;
+    t.stage = 'FINISHED';
+    t.completionTime = localTime(now);
+    t.nextAt = null;
+  }
+  function inputValues(t) {
+    const records = t.sourceType === 'MINIO' ? CSV_ROWS : BUSINESS_ROWS;
+    return valuesFor(records[t.objectTypeId], t.propertyIds);
+  }
+  function sumLengths(values) { return Object.values(values).reduce((n,v) => n + v.length, 0); }
+  function finishScoped(t, now) {
+    const index = state.index[t.objectTypeId];
+    const incoming = isClear(t.importMode) ? {} : inputValues(t);
+    t.propertyResults = {};
+    t.successCount = 0;
+    t.skippedCount = 0;
+    for (const p of t.propertyIds) {
+      const before = index[p] ?? [];
+      let count;
+      if (isClear(t.importMode)) {
+        count = before.length;
+        delete index[p];
+      } else if (t.importMode === 'INCREMENTAL') {
+        index[p] = [...new Set([...before, ...incoming[p]])];
+        count = index[p].length - before.length;
+        t.skippedCount += incoming[p].length - count;
+      } else {
+        index[p] = incoming[p];
+        count = incoming[p].length;
+      }
+      t.successCount += count;
+      t.propertyResults[p] = count;
+    }
+    t.totalCount = t.successCount + t.skippedCount;
+    setFinished(t,now);
+  }
+  function advanceLegacy(t, now) {
+    // 旧记录没有对象属性范围，只推进样例任务状态，避免推断其索引目标。
+    if (t.stage === 'VALIDATING') {
+      t.stage = isClear(t.importMode) ? 'CLEARING' : 'EMBEDDING';
+    } else if (t.stage === 'EMBEDDING') {
+      const step = Math.max(1,Math.ceil(t.totalCount * (t.retryCount ? .30 : .025)));
+      t.successCount = Math.min(t.totalCount,t.successCount + step);
+      if (t.successCount >= t.totalCount) t.stage = 'WRITING_VECTOR_AND_SEARCH';
+    } else {
+      setFinished(t,now);
+    }
+  }
+  function advance(t, now) {
+    t.updateTime = localTime(now);
+    t.nextAt = now + TICK_MS;
+    if (globalClear(t)) {
+      const targets = allIndexTargets();
+      t.totalCount = indexedCount(targets);
+      if (t.stage === 'VALIDATING') { t.stage = 'CLEARING'; return; }
+      t.scopeSnapshot = targets;
+      t.successCount = t.totalCount;
+      for (const id of Object.keys(state.index)) state.index[id] = {};
+      setFinished(t,now);
+      return;
+    }
+    if (!t.objectTypeId) { advanceLegacy(t,now); return; }
+    if (!validSemanticTarget(t)) {
+      Object.assign(t, {status:isClear(t.importMode) ? 5 : 2, stage:'FINISHED', nextAt:null,
+        completionTime:t.updateTime, errorCode:'SEMANTIC_SCOPE_CHANGED',
+        errorMessage:'所选属性已关闭「是否语义字段」或已移除，请重新选择范围。'});
+      return;
+    }
+    switch (t.stage) {
+      case 'VALIDATING':
+        if (isClear(t.importMode)) {
+          t.stage = 'CLEARING';
+          t.totalCount = t.propertyIds.reduce((n,p) => n + (state.index[t.objectTypeId][p]?.length ?? 0), 0);
+        } else {
+          t.stage = t.sourceType === 'MINIO' ? 'READING_CSV' : 'EXTRACTING';
+        }
+        break;
+      case 'READING_CSV':
+      case 'EXTRACTING':
+        t.totalCount = sumLengths(inputValues(t));
+        t.stage = 'EMBEDDING';
+        break;
+      case 'EMBEDDING':
+        t.stage = 'WRITING_VECTOR_AND_SEARCH';
+        break;
+      case 'CLEARING':
+      case 'WRITING_VECTOR_AND_SEARCH':
+        finishScoped(t,now);
+        break;
+      default:
+        t.status = isClear(t.importMode) ? 5 : 2;
+        t.errorCode = 'UNKNOWN_STAGE';
+        t.errorMessage = '任务阶段无法识别';
+        t.stage = 'FINISHED';
+        t.completionTime = t.updateTime;
+        t.nextAt = null;
+    }
+  }
+  function syncJobs() {
+    clearTimeout(pollTimer);
+    const now = Date.now();
+    let changed = false;
+    for (;;) {
+      const due = state.tasks.filter(t => t.status === 0 && t.nextAt != null && t.nextAt <= now)
+        .sort((a,b) => a.nextAt - b.nextAt)[0];
+      if (!due) break;
+      const at = due.nextAt;
+      advance(due,at);
+      promoteQueued(at);
+      changed = true;
+    }
+    if (changed) saveState();
+    const times = state.tasks.filter(t => t.status === 0 && t.nextAt != null).map(t => t.nextAt);
+    if (times.length) pollTimer = setTimeout(syncJobs, Math.max(30,Math.min(...times) - Date.now()));
+    drawHistory();
+    if ($('detailDialog').open) drawDetails();
+  }
+
+  let pending = null;
+  function showDialog(id, focusId) {
+    const dialog = $(id);
+    if (!dialog.open) dialog.showModal();
+    if (focusId) $(focusId).focus({preventScroll:true});
+  }
+  for (const b of document.querySelectorAll('[data-close]')) {
+    b.addEventListener('click', () => $(b.dataset.close).close());
+  }
+  for (const d of document.querySelectorAll('dialog')) {
+    d.addEventListener('click', e => {
+      if (e.target !== d) return;
+      const r = d.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
+    });
+  }
+  $('confirmDialog').addEventListener('close', () => { if (!$('confirmDialog').open) pending = null; });
+  function contextRow(label, value) {
+    return `<div class="kv-inline"><span>${esc(label)}</span><span>${esc(value)}</span></div>`;
+  }
+  function prepareConfirm({title, iconName, risk, impact, context, targets, note, submit}) {
+    $('confirmHeading').textContent = title;
+    $('confirmIcon').innerHTML = icon(iconName);
+    $('confirmIcon').classList.toggle('risk',risk);
+    $('confirmImpact').classList.toggle('risk',risk);
+    $('confirmImpact').textContent = impact;
+    $('confirmContext').innerHTML = context;
+    $('confirmTargets').innerHTML = targets;
+    $('confirmNote').textContent = note;
+    const b = $('confirmSubmit');
+    b.disabled = false;
+    b.classList.toggle('destructive',risk);
+    b.classList.toggle('primary',!risk);
+    b.textContent = submit;
+    showDialog('confirmDialog','cancelConfirm');
+  }
+  function reviewCreate(requestedMode, source = 'OAC') {
+    const mode = requestedMode === 'FULL_REPLACE' && scopeMode === 'custom' ? 'SCOPED_REPLACE' : requestedMode;
+    const entire = mode === 'CLEAR';
+    if ((entire && scopeMode !== 'all') || (mode === 'SCOPED_CLEAR' && scopeMode !== 'custom')) return;
+    const targets = entire ? allIndexTargets() : currentTargets();
+    if (!targets.length || $('confirmDialog').open) return;
+    const clear = isClear(mode), op = MODES[mode];
+    const scopeType = entire ? '整个本体的实例值索引' : scopeMode === 'all' ? '全部语义属性' : '指定对象属性';
+    pending = {type:'create', mode, source:clear ? null : source, targets, batchId:`batch-${uid()}`, scopeType};
+    const scopeText = `${scopeType} · ${targets.length} 个对象 · ${propTotal(targets)} 个属性`;
+    let context = contextRow('本体',ONTOLOGY.name) + contextRow(clear ? '清理范围' : '执行范围',scopeText);
+    const note = entire ? '将创建 1 个本体级清理任务。' :
+      `将按对象创建 ${targets.length} 个任务，同一对象的所选属性一并处理。`;
+    let impact, title, submit;
+    if (clear) {
+      title = entire ? '清理整个本体的实例值索引？' : '清理所选属性的索引？';
+      submit = entire ? '确认清理全部实例索引' : '确认清理所选索引';
+      impact = entire
+        ? '将清理此本体的全部实例值索引，包括已关闭语义字段的历史索引。源业务数据会保留。'
+        : '将清理下列对象属性已有的向量和关键词索引。其他属性的索引和源业务数据均保留。';
+      context += contextRow('预计清理',`${fmt(indexedCount(targets))} 条属性值索引，以执行时为准`);
+    } else {
+      title = `确认${op.name}？`;
+      submit = `确认${op.name}`;
+      const from = source === 'MINIO' ? '从示例 CSV 读取' : '由 OAC 按本体绑定抽取';
+      impact = mode === 'FULL_REPLACE' || mode === 'SCOPED_REPLACE' ? `将${from}所选属性的全量数据，重建这些属性的语义索引。` :
+        `将${from}所选属性的值，补充尚未建立的索引，已有属性值会跳过。`;
+      context += contextRow('数据来源',source === 'MINIO' ? 'MinIO CSV · demo/instance-values.csv' : 'OAC · 按 OMS 绑定读取业务数据源');
+    }
+    prepareConfirm({title, iconName:op.icon, risk:clear, impact, context, targets:targetsHtml(targets),
+      note:note + (clear ? ' 清理后需重新导入才能恢复该范围的检索。' : ''), submit});
+  }
+  $('quickImport').addEventListener('click', () => reviewCreate('FULL_REPLACE'));
+  $('quickClear').addEventListener('click', () => reviewCreate(scopeMode === 'custom' ? 'SCOPED_CLEAR' : 'CLEAR'));
+  $('openOptions').addEventListener('click', () => {
+    const targets = currentTargets();
+    if (!targets.length) return;
+    $('optionsScope').textContent = `沿用当前范围，共 ${targets.length} 个对象、${propTotal(targets)} 个属性。`;
+    $('optionMode').value = 'INCREMENTAL';
+    $('optionSource').value = 'OAC';
+    $('csvHint').hidden = true;
+    showDialog('optionsDialog','optionMode');
+  });
+  $('optionSource').addEventListener('change', e => { $('csvHint').hidden = e.target.value !== 'MINIO'; });
+  $('reviewOptions').addEventListener('click', () => {
+    $('optionsDialog').close();
+    reviewCreate($('optionMode').value,$('optionSource').value);
+  });
+
+  function submitCreate(action) {
+    if (!action.targets.length || state.tasks.some(t => t.batchId === action.batchId)) return;
+    const entire = action.mode === 'CLEAR';
+    if (!entire && !action.targets.every(validSemanticTarget)) {
+      drawScope();
+      notify('语义字段配置已变化，请重新核对范围');
+      return;
+    }
+    const now = Date.now();
+    const tm = localTime(now);
+    const prefix = `task-${tm.slice(0,10).replaceAll('-','')}-`;
+    let serial = state.tasks.reduce((n,t) => t.taskId.startsWith(prefix) ?
+      Math.max(n,Number(t.taskId.slice(prefix.length)) || 0) : n, 0);
+    const jobScopes = entire ? [{scopeKind:'ONTOLOGY', scopeSnapshot:action.targets}] : action.targets;
+    const jobs = jobScopes.map(t => ({
+      ...emptyTask(), ...t, taskId:prefix + String(++serial).padStart(4,'0'), batchId:action.batchId,
+      requestId:`${action.batchId}_${t.objectTypeId ?? 'ontology'}`, scopeType:action.scopeType, sourceType:action.source,
+      importMode:action.mode, stage:'QUEUED', createTime:tm, updateTime:tm, nextAt:null,
+      fileList:action.source === 'MINIO' ? 'demo/instance-values.csv' : ''
+    }));
+    state.tasks.unshift(...jobs);
+    promoteQueued(now);
+    page = 1;
+    notify(`已创建 ${jobs.length} 个${MODES[action.mode].name}任务`,action.batchId);
+  }
+  function reviewMaintenance(action, ids) {
+    const tasks = ids.map(findTask).filter(t => t && (action === 'retry' ? retryable(t) : t.status === 0));
+    if (!tasks.length) { notify('当前没有可操作的任务'); return; }
+    if (tasks.length > 100) { notify('每次最多处理 100 个任务'); return; }
+    const retry = action === 'retry';
+    if (retry && tasks.some(t => t.objectTypeId && !validSemanticTarget(t))) {
+      notify('任务包含已关闭的语义字段，请按当前模型重新选择范围');
+      return;
+    }
+    const verb = retry ? '重试' : '取消';
+    const destructiveRetry = retry && tasks.some(t => isClear(t.importMode));
+    pending = {type:action, ids:tasks.map(t => t.taskId)};
+    const rows = tasks.map(t => {
+      const o = objectById(t.objectTypeId);
+      const range = o ? `${o.name} · ${t.propertyIds.map(p => propById(o,p)?.name ?? p).join('、')}` : (globalClear(t) ? '整个本体的实例值索引' : t.fileList || '原任务范围未记录');
+      return `<div class="target-row"><span class="target-name">${MODES[t.importMode].name}<small>${esc(t.taskId)}</small></span><span class="maintenance-range">${esc(range)}</span></div>`;
+    }).join('');
+    const impact = retry
+      ? '将按原任务的对象属性或来源文件重新执行。' + (destructiveRetry ? '清理任务会删除原范围内的语义索引。' : tasks.some(t => t.importMode === 'FULL_REPLACE' || t.importMode === 'SCOPED_REPLACE') ? '全量导入会重建并替换原范围的索引。' : '')
+      : '将停止所列任务的后续处理，任务记录保留。';
+    prepareConfirm({title:`确认${verb}任务？`, iconName:retry ? 'refresh' : 'stop', risk:!retry || destructiveRetry,
+      impact, context:contextRow('本体',ONTOLOGY.name), targets:`<div class="targets">${rows}</div>`,
+      note:`本次${verb} ${tasks.length} 个任务。`, submit:`确认${verb}`});
+  }
+  function applyMaintenance(action) {
+    const now = Date.now();
+    let count = 0;
+    for (const id of action.ids) {
+      const t = findTask(id);
+      if (action.type === 'cancel' && t?.status === 0) {
+        Object.assign(t,{status:3, stage:'FINISHED', updateTime:localTime(now), completionTime:localTime(now), nextAt:null});
+      } else if (action.type === 'retry' && t && retryable(t)) {
+        const queue = !!t.objectTypeId || globalClear(t);
+        Object.assign(t,{status:0, stage:queue ? 'QUEUED' : 'VALIDATING', successCount:0, failedCount:0,
+          skippedCount:0, propertyResults:null, errorCode:'', errorMessage:'', errFileList:'', retryCount:t.retryCount+1,
+          startTime:queue ? '' : localTime(now), updateTime:localTime(now), completionTime:'',
+          nextAt:queue ? null : now + TICK_MS});
+        if (t.objectTypeId) t.totalCount = 0;
+      } else continue;
+      taskSelection.delete(id);
+      count++;
+    }
+    promoteQueued(now);
+    notify(count ? `已${action.type === 'retry' ? '重新启动' : '取消'} ${count} 个任务` : '所选任务状态已变化，请查看任务记录');
+  }
+  $('confirmSubmit').addEventListener('click', () => {
+    if (!pending || !$('confirmDialog').open || $('confirmSubmit').disabled) return;
+    const action = pending;
+    pending = null;
+    $('confirmSubmit').disabled = true;
+    if (action.type === 'create') submitCreate(action);
+    else applyMaintenance(action);
+    saveState();
+    $('confirmDialog').close();
+    syncJobs();
+  });
+
+  const taskSelection = new Set();
+  let page = 1;
+  let pageTasks = [];
+  let detailId = '';
+  const filterIds = ['taskSearch','operationFilter','statusFilter','typeFilter','dateFrom','dateTo'];
+  function statusPill(t) {
+    const style = ['running','good','bad','stopped','good','bad'][t.status];
+    let label = STATUSES[t.status];
+    if (t.status === 0) {
+      if (t.stage === 'QUEUED') label = '排队中';
+      else if (isClear(t.importMode)) label = '清理中';
+    }
+    return `<span class="status-pill ${style}"><i class="status-dot"></i>${esc(label)}</span>`;
+  }
+  function progressHtml(t) {
+    if (t.status === 0) {
+      let tail, ratio;
+      if (t.objectTypeId || globalClear(t)) {
+        const steps = isClear(t.importMode) ? ['VALIDATING','CLEARING'] :
+          ['VALIDATING',t.sourceType === 'MINIO' ? 'READING_CSV' : 'EXTRACTING','EMBEDDING','WRITING_VECTOR_AND_SEARCH'];
+        const n = steps.indexOf(t.stage) + 1;
+        tail = n ? `${n} / ${steps.length} 阶段` : '等待执行';
+        ratio = n * 100 / (steps.length + 1);
+      } else {
+        ratio = t.totalCount ? Math.min(100,Math.round(t.successCount * 100 / t.totalCount)) : 0;
+        tail = `${ratio}%`;
+      }
+      return `<div class="progress-cell" title="成功 ${fmt(t.successCount)} / 总数 ${fmt(t.totalCount)}">
+        <div class="progress-head"><span>${esc(STAGES[t.stage] ?? t.stage)}</span><span>${tail}</span></div>
+        <div class="track" aria-hidden="true"><i style="width:${ratio}%"></i></div></div>`;
+    }
+    if (retryable(t)) return `<div class="outcome bad">${icon('alert')}失败 ${fmt(t.failedCount)} 条</div><span class="subline ell" title="${esc(t.errorMessage)}">${esc(t.errorMessage || t.errorCode || '查看错误详情')}</span>`;
+    if (t.status === 3) return '<span class="muted">已停止</span>';
+    let done = isClear(t.importMode) ? '清理已完成' : `已写入 ${fmt(t.successCount)} 条`;
+    if (isClear(t.importMode) && (t.objectTypeId || globalClear(t))) done = `已清理 ${fmt(t.successCount)} 条`;
+    return `<span class="outcome">${icon('checkCircle')}${done}</span>`;
+  }
+  function scopeCell(t) {
+    if (globalClear(t)) return '<span>整个本体</span><span class="subline">全部实例值索引</span>';
+    const o = objectById(t.objectTypeId);
+    if (!o || !Array.isArray(t.propertyIds)) return `<span class="muted">范围未记录</span><span class="subline">${esc(t.sourceType || '—')} · ${esc(TYPES[t.dataType] ?? t.dataType)}</span>`;
+    const names = t.propertyIds.map(id => propById(o,id)?.name ?? id).join('、');
+    return `<span class="range-name">${icon(o.icon)}<strong>${esc(o.name)}</strong><span class="muted">· ${t.propertyIds.length} 个属性</span></span>
+      <span class="subline ell mono" title="${esc(names)}">${esc(names)}</span>`;
+  }
+  function filteredTasks() {
+    const status = $('statusFilter').value, op = $('operationFilter').value, type = $('typeFilter').value;
+    const from = $('dateFrom').value, to = $('dateTo').value, q = $('taskSearch').value.trim();
+    const invalidRange = !!(from && to && from > to);
+    $('dateError').textContent = invalidRange ? '结束日期应晚于或等于开始日期' : '';
+    $('dateTo').setAttribute('aria-invalid',String(invalidRange));
+    return state.tasks.filter(t => {
+      if (status === 'running' && t.status !== 0) return false;
+      if (status === 'failed' && !retryable(t)) return false;
+      if (status && !['running','failed'].includes(status) && String(t.status) !== status) return false;
+      if ((op && op !== t.importMode) || (type && type !== t.dataType)) return false;
+      const day = t.createTime.slice(0,10);
+      if (invalidRange || (from && day < from) || (to && day > to)) return false;
+      if (!q) return true;
+      const o = objectById(t.objectTypeId);
+      const names = (t.propertyIds ?? []).flatMap(p => {
+        const prop = propById(o,p);
+        return [p, prop?.name, prop?.label, `${o?.name}.${prop?.name}`];
+      });
+      return matches(q,t.taskId,t.batchId,o?.id,o?.name,o?.label,...names);
+    });
+  }
+  function drawTableSelection() {
+    const ids = pageTasks.filter(eligible).map(t => t.taskId);
+    setCheck($('checkPage'),ids.filter(id => taskSelection.has(id)).length, ids.length);
+    const selected = [...taskSelection].map(findTask).filter(Boolean);
+    $('batchBar').hidden = !selected.length;
+    $('batchCount').textContent = `已选 ${selected.length} 个任务`;
+    $('retrySelected').disabled = !selected.some(retryable);
+    $('cancelSelected').disabled = !selected.some(t => t.status === 0);
+  }
+  function drawHistory() {
+    const focusId = $('taskBody').contains(document.activeElement) ? document.activeElement.id : '';
+    for (const id of taskSelection) if (!findTask(id) || !eligible(findTask(id))) taskSelection.delete(id);
+    const rows = filteredTasks();
+    const pageSize = Number($('pageSize').value);
+    const pages = Math.max(1,Math.ceil(rows.length / pageSize));
+    page = Math.max(1,Math.min(page,pages));
+    const start = (page-1) * pageSize;
+    pageTasks = rows.slice(start,start + pageSize);
+    $('taskBody').innerHTML = pageTasks.map(t => {
+      const id = esc(t.taskId), op = MODES[t.importMode], checked = taskSelection.has(t.taskId);
+      const verb = t.status === 0 ? '取消' : '重试';
+      return `<tr data-task="${id}" class="${checked ? 'picked' : ''}">
+        <td><input type="checkbox" id="row-${id}" data-select="${id}" aria-label="选择任务 ${id}" ${checked ? 'checked' : ''} ${eligible(t) ? '' : 'disabled'}></td>
+        <td><button type="button" class="task-id task-id-button" id="id-${id}" data-view="${id}">${id}</button><span class="subline">${esc(t.createTime)}</span></td>
+        <td>${scopeCell(t)}</td>
+        <td><span class="mode-text">${icon(op.icon)}${op.name}</span></td>
+        <td>${statusPill(t)}</td><td>${progressHtml(t)}</td>
+        <td><div class="inline-actions"><button id="view-${id}" type="button" class="text-button" data-view="${id}">详情</button>
+          ${eligible(t) ? `<button type="button" id="act-${id}" class="text-button" data-action="${t.status === 0 ? 'cancel' : 'retry'}" data-task-id="${id}">${verb}</button>` : ''}</div></td>
+      </tr>`;
+    }).join('');
+    const running = state.tasks.filter(t => t.status === 0).length;
+    $('metricAll').textContent = fmt(state.tasks.length);
+    $('metricRunning').textContent = fmt(running);
+    $('metricFailed').textContent = fmt(state.tasks.filter(retryable).length);
+    $('pollHint').innerHTML = icon('clock') + (running ? '进行中任务每 5 秒更新' : '当前无运行任务');
+    $('historyEmpty').hidden = !!rows.length;
+    $('resultCount').textContent = `共 ${fmt(rows.length)} 条任务`;
+    $('pageNumber').textContent = `${page} / ${pages}`;
+    $('prevPage').disabled = page === 1;
+    $('nextPage').disabled = page >= pages;
+    $('resetFilters').hidden = !filterIds.some(id => $(id).value);
+    $('filterIndicator').hidden = !['typeFilter','dateFrom','dateTo'].some(id => $(id).value);
+    drawTableSelection();
+    restoreFocus(focusId);
+  }
+  function clearFilters() {
+    for (const id of filterIds) $(id).value = '';
+    taskSelection.clear();
+    page = 1;
+  }
+  function filterChange() {
+    page = 1;
+    taskSelection.clear();
+    drawHistory();
+  }
+  function showBatch(id) {
+    clearFilters();
+    $('taskSearch').value = id;
+    drawHistory();
+    $('history').scrollIntoView({block:'start'});
+    $('taskSearch').focus({preventScroll:true});
+  }
+  for (const id of filterIds) $(id).addEventListener(id === 'taskSearch' ? 'input' : 'change',filterChange);
+  for (const id of ['resetFilters','emptyReset']) $(id).addEventListener('click', () => { clearFilters(); drawHistory(); });
+  $('toggleFilters').addEventListener('click', () => {
+    const open = $('moreFilters').hidden;
+    $('moreFilters').hidden = !open;
+    $('toggleFilters').setAttribute('aria-expanded',String(open));
+  });
+  document.querySelector('.metrics').addEventListener('click', e => {
+    const b = e.target.closest('[data-summary]');
+    if (!b) return;
+    clearFilters();
+    $('statusFilter').value = b.dataset.summary === 'all' ? '' : b.dataset.summary;
+    drawHistory();
+    $('history').scrollIntoView({block:'start'});
+  });
+  $('refresh').addEventListener('click', () => { syncJobs(); notify('任务记录已刷新'); });
+  $('pageSize').addEventListener('change', () => { page = 1; drawHistory(); });
+  $('prevPage').addEventListener('click', () => { page--; drawHistory(); });
+  $('nextPage').addEventListener('click', () => { page++; drawHistory(); });
+  $('checkPage').addEventListener('change', e => {
+    const check = e.target.checked;
+    const eligibleRows = pageTasks.filter(eligible);
+    if (check && new Set([...taskSelection,...eligibleRows.map(t => t.taskId)]).size > 100) {
+      notify('单次最多选择 100 项'); drawTableSelection(); return;
+    }
+    for (const t of eligibleRows) {
+      if (check) taskSelection.add(t.taskId);
+      else taskSelection.delete(t.taskId);
+    }
+    drawHistory();
+  });
+  $('taskBody').addEventListener('change', e => {
+    const id = e.target.dataset.select;
+    if (!id) return;
+    if (e.target.checked && taskSelection.size >= 100) { e.target.checked = false; notify('单次最多选择 100 项'); return; }
+    if (e.target.checked) taskSelection.add(id);
+    else taskSelection.delete(id);
+    e.target.closest('tr').classList.toggle('picked',e.target.checked);
+    drawTableSelection();
+  });
+  $('taskBody').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (b?.dataset.view) {
+      detailId = b.dataset.view;
+      drawDetails();
+      showDialog('detailDialog');
+    } else if (b?.dataset.action) {
+      reviewMaintenance(b.dataset.action,[b.dataset.taskId]);
+    }
+  });
+  $('retrySelected').addEventListener('click', () => reviewMaintenance('retry',[...taskSelection]));
+  $('cancelSelected').addEventListener('click', () => reviewMaintenance('cancel',[...taskSelection]));
+  $('unselectTasks').addEventListener('click', () => { taskSelection.clear(); drawHistory(); });
+  $('toastBatch').addEventListener('click', e => {
+    showBatch(e.currentTarget.dataset.batch);
+    $('toast').hidden = true;
+  });
+  function detailRows(rows) {
+    return `<dl class="detail-list">${rows.map(([label,value]) =>
+      `<div class="detail-pair"><dt>${esc(label)}</dt><dd>${esc(value || '—')}</dd></div>`).join('')}</dl>`;
+  }
+  function detailSection(name, content) { return `<section class="detail-section"><h3>${name}</h3>${content}</section>`; }
+  function drawDetails() {
+    const t = findTask(detailId);
+    if (!t) return;
+    const o = objectById(t.objectTypeId);
+    let range = '<p class="dialog-note">此历史任务未记录对象与属性范围。</p>';
+    if (o && t.propertyIds?.length) range = targetsHtml([t]);
+    if (globalClear(t)) range = '<p class="dialog-intro">整个本体的实例值索引</p>' + targetsHtml(t.scopeSnapshot ?? []);
+    const info = [['本体',`${ONTOLOGY.name} · ${ONTOLOGY.id}`], ['操作类型',`${MODES[t.importMode].name} · ${t.importMode}`],
+      ['数据类型',`${TYPES[t.dataType]} · ${t.dataType}`], ['数据来源',t.sourceType ?? '索引存储'],
+      ['当前阶段',STAGES[t.stage] ?? t.stage], ['重试次数',String(t.retryCount)]];
+    if (t.scopeType) info.push(['范围类型',t.scopeType]);
+    if (t.batchId) info.push(['提交批次',t.batchId]);
+    if (t.requestId) info.push(['请求 ID',t.requestId]);
+    const tally = [['总数',t.totalCount], ['成功',t.successCount], ['失败',t.failedCount], ['跳过',t.skippedCount]];
+    const numbers = `<div class="detail-data">${tally.map(([k,v]) => `<div><small>${k}</small><strong>${fmt(v)}</strong></div>`).join('')}</div>`;
+    let html = `<div class="detail-top"><div class="detail-id"><span class="task-id">${esc(t.taskId)}</span>${statusPill(t)}</div>${progressHtml(t)}</div>`;
+    html += detailSection('执行范围',range);
+    html += detailSection('处理结果',numbers);
+    if (o && t.propertyResults) {
+      html += detailSection(isClear(t.importMode) ? '各属性清理条数' : '各属性写入条数', detailRows(t.propertyIds.map(id => [propById(o,id)?.name ?? id,`${fmt(t.propertyResults[id])} 条`])));
+    }
+    html += detailSection('任务信息',detailRows(info));
+    html += detailSection('时间记录',detailRows([['创建时间',t.createTime],['开始时间',t.startTime],['更新时间',t.updateTime],['完成时间',t.completionTime]]));
+    if (t.errorCode || t.errorMessage) html += detailSection('错误信息',`<div class="detail-error"><b>${esc(t.errorCode)}</b><br>${esc(t.errorMessage)}</div>`);
+    if (t.fileList) html += detailSection('来源文件',`<div class="file-content">${esc(t.fileList)}</div>`);
+    if (t.errFileList) html += detailSection('错误文件',`<div class="file-content">${esc(t.errFileList)}</div>`);
+    $('detailBody').innerHTML = html;
+  }
+  drawCatalog();
+  drawScope();
+  saveState();
+  syncJobs();
+
+  </script>
+</body>
+</html>
