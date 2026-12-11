@@ -227,6 +227,21 @@ OAG 向 OAC 传递的对象属性必须是显式 ID，不传标识/名称角色�
 4. 当前 `CLEAR` 只能清理本体全量实例值索引；局部清理不能通过传入 `propertyIds` 假装实现。
 5. 如后续需要“指定对象/属性全量重建”或“指定对象/属性清理”，应单独扩展 OAG 的 `SCOPED_REPLACE` / `SCOPED_CLEAR` 语义，并实现保留未选范围数据的 Generation/copy-forward 机制；不能仅修改 OAC 请求。
 
+### 4.4 在页面按对象属性清理实例值索引
+
+在「指定对象属性」中，「创建所选索引」和「清理所选索引」共用一份对象属性清单。可跨对象勾选多个属性，切换对象或搜索后保留已选项。对象下仅列出 `Property.retrieval.enabled === true` 的属性。未勾选属性时两个操作均禁用。「取消勾选」仅清空页面选择。[打开 SGR 索引任务页面原型](./index-task-management.html)
+
+| 页面入口 | 确认框 | OAG 执行范围 |
+|---|---|---|
+| 指定对象属性 → 清理所选索引 | 按对象列出属性名称，汇总对象数、属性数和预计清理的属性值索引条数。取消后可继续调整勾选。 | `SCOPED_CLEAR` 按确认时的 `(objectTypeId, propertyId)` 清单清理当前租户、本体的 `INSTANCE_VALUE` 向量与关键词索引。每个对象生成一个任务。 |
+| 全部对象属性 → 清理全部实例索引 | 单独提示将清理整个本体的实例值索引，含已关闭语义字段的历史索引。 | `CLEAR` 创建一个本体级任务。 |
+
+例如，只勾选 `Device.brand`、`Device.model` 和 `Site.siteName` 时，确认框显示 2 个对象、3 个属性。确认后，设备任务清理品牌和型号，站点任务清理站点名称。`Device.status`、`Site.supplier`、其他对象的索引及源业务数据均保留。若只勾选同一对象的一个属性，执行范围也只包含这个属性。在「指定对象属性」中点击全选仍按显式清单清理。
+
+**生产对接约定。** `SCOPED_CLEAR` 是页面原型演示的 OAG 范围操作，接入时由 OAG 实现。OAG 固化对象属性清单，并在提交和执行时校验属性归属与语义开关。范围失效时提示重新选择。局部清理直接处理现有索引，无需 OAC 抽取、MinIO 文件或 notice。现有 `notice.importMode=CLEAR` 专用于本体级清理。后端尚未支持局部清理时，页面应禁用该入口并说明原因。
+
+任务详情按属性显示实际清理条数。重复确认同一请求只创建一批任务，重复清理已空的范围成功且影响 0 条。重试沿用首次确认的范围。全量清理与局部操作并发时，OAG 应串行执行存在范围冲突的任务。
+
 ---
 
 ## 5. OAG → OAC 批量抽取接口
@@ -544,7 +559,16 @@ OAC 根据 binding 中的 `dataSourceId` 调用 OMS 数据源连接服务，或�
 
 ### 7.1 CSV Schema
 
-本次数据类型固定为 `INSTANCE_VALUE`，完全遵循 OAG V6.7 §3.3.3 的规范 Header：
+本接口抽取 `INSTANCE_VALUE`。同一个 OAG 对象任务可按既有 notice 协议采用下列两种 CSV 格式。两种格式的文件组都用同一个 `triggerTaskId` 一次通知 OAG。
+
+| 格式 | notice 文件级参数 | CSV 内容与切分 |
+|---|---|---|
+| V1 逐行元数据 | 同时省略 `files[].scope` 和 `files[].op` | 一个对象文件可容纳多个属性和操作。每行携带对象、属性和操作。|
+| V2 文件级元数据 | 每个文件同时给出 `scope.objectTypeId`、`scope.objectTypeName`、`scope.propertyId`、`scope.propertyName` 和 `op` | 按对象、属性和操作分文件，CSV 表头仅为 `value`。同一属性可分片。|
+
+OAG 按文件判断格式。归属和操作只提供一部分时返回校验错误。`op` 取 `UPSERT` 或 `DELETE`，全量文件使用 `UPSERT`。文件级 `DELETE` 只删除 CSV 中逐条列出的值。按属性清空索引使用 §4.4 的 OAG 范围操作。详细字段与枚举 CSV 规范见[《OAG 本体锚点语义检索与向量索引设计方案》](./OAG本体锚点语义检索与向量索引设计方案.md)。
+
+以下为 V1 七列 CSV 的表头与示例。
 
 ```csv
 property_id,property_name,object_type_id,object_type_name,value,synonyms,op
@@ -588,7 +612,7 @@ p_model,model,ot_device,Device,R20,,UPSERT
 ### 7.3 文件切分
 
 - 每个对象独立生成文件组；
-- 同一对象属性集合的所有属性值可写入该对象文件组；
+- V1 可在单个文件中混合该对象的多个属性。V2 为每个属性和操作生成独立文件，同一对象的这些文件仍归入一个对象任务。
 - 超过 `maxRowsPerFile` 时按 `part-00000.csv`、`part-00001.csv` 等拆分；
 - 同一个对象 Task 的全部 part 文件在一次 notice 请求的 `files[]` 中提交；
 - 不同对象不得合并到同一个对象级 Task 的文件组；
@@ -819,11 +843,11 @@ notice 只在文件已完整上传后调用。如果 OAC 在 OMS 解析、数据
 3. OAG 一次调用 OAC，OAC 一次接收多个对象及属性列表。
 4. OAC 通过 OMS 批量解析 binding 和数据源引用，独立校验语义字段开关和对象属性归属。
 5. OAC 按对象输出 CSV 文件组，一个对象的多个属性以多行记录写入；超大对象可产生多个分片。
-6. CSV 必须使用 OAG V6.7 `INSTANCE_VALUE` 规范 Header，不新增私有列，不携带 vector。
+6. CSV 遵循 §7.1 与 OAG `INSTANCE_VALUE` 规范。V1 使用七列表头，V2 在每个文件的 notice 参数中传入完整 `scope/op`，CSV 表头为 `value`。
 7. OAC 上传文件后按对象分别调用 OAG 既有 `index-data/notice`，每次只绑定一个 `triggerTaskId`。
 8. notice 的 `requestId`、文件 Key、size、SHA-256 在重试时保持不变；文件不可覆盖。
 9. OAC 抽取成功/通知成功不等于索引成功，最终状态以 OAG Task 为准。
-10. 当前 `FULL_REPLACE` 和 `CLEAR` 是本体级语义；指定对象/属性局部更新使用 `INCREMENTAL`。局部全量替换/局部清理需另行扩展 OAG 协议。
+10. 现有 notice 的 `FULL_REPLACE` 和 `CLEAR` 作用于整个本体，指定对象属性的导入采用 `INCREMENTAL`。原型演示的局部全量替换和按属性清理分别使用 OAG 范围操作 `SCOPED_REPLACE`、`SCOPED_CLEAR`，生产对接见 §4.3–4.4。
 11. OAC 不负责 Embedding、GaussVector/OpenSearch 写入、Generation 发布；OAG 对最终索引一致性负责。
 
 > **一句话总结：OAG 将已校验的对象属性范围一次性提交给 OAC；OAC 基于 OMS binding 和数据源连接按对象抽取多个语义字段，生成不可变 CSV 并上传 MinIO，再逐对象调用既有 notice 绑定原 OAG Task，最终由 OAG 完成向量化、双写和发布。**
